@@ -1,0 +1,79 @@
+# Testing Log
+
+A running record of test sessions, discoveries, and the changes they prompted.
+Each entry covers what was tested, what was observed, and what changed as a result.
+
+---
+
+## Test 1 — First Live Session
+**Date:** 2026-02-28
+**Goal:** *"Write a poem about ravens"*
+**Session:** `session_20260228_165323.jsonl`
+
+### Observations
+- First fully successful multi-provider session.
+- All three agents participated across 3 rounds and converged on a final poem draft.
+- The different provider SDKs (Anthropic, OpenAI, Google) all responded correctly once initial bugs were resolved.
+- Agents agreed on the poem's direction and collaboratively refined it — good baseline for creative tasks.
+
+### Bugs Found & Fixed
+| Bug | Cause | Fix |
+|---|---|---|
+| Haiku silenced immediately | Anthropic API rejects `messages=[]` (empty list); Haiku goes first in round 1 | Seeded history with `"Let's get started. Our goal: {goal}"` before the loop |
+| Gemini 404 errors | `gemini-1.5-flash` model retired | Updated to `gemini-2.0-flash`, then again to `gemini-2.5-flash` when 2.0 was also unavailable |
+
+### Notes
+- Provider API contracts differ more than expected: Anthropic treats system prompt as a separate parameter; OpenAI embeds it as the first message; Gemini uses a `GenerateContentConfig`. The adapter pattern absorbed all of this cleanly.
+- The `google-generativeai` SDK was deprecated entirely during setup. Migrated to `google-genai` (new official SDK).
+
+---
+
+## Test 2 — Persona Differentiation
+
+**Session:** `session_20260228_171123.jsonl`
+
+The three participants differed in tone, structure and initial concerns but
+converged on the same recommendation over five rounds. The public fixture
+withholds the discussion and observer input.
+
+---
+
+## Test 3 — Collaborative Design Task
+**Date:** 2026-02-28
+**Goal:** *"Design a minimal Python CLI habit tracker with streak tracking"*
+**Session:** `session_20260228_171829.jsonl`
+
+### Observations
+- **Flash silenced after round 1** (only 1,202 tokens used — well below the 20,000 cap).
+  - Cause: NoneType error from Gemini SDK when `response.text` returned `None` (likely a safety filter on the second call). Three consecutive failures triggered silencing.
+- **Haiku/Mini standoff in rounds 5–7:**
+  - Once Flash was silenced (removing the group's organizer/summarizer), Haiku and Mini entered a loop.
+  - Haiku escalated demands for a GitHub repo link. Mini repeatedly promised to create one "right now."
+  - Neither can actually take external actions; the promised artifact never appeared. Haiku kept pressuring; Mini kept promising.
+  - User ended the session manually in round 8: "Let's finish here."
+- **"list index out of range" error** when pressing Enter to pass a round.
+  - Cause: No user message was added to history on a pass, leaving the last message as `role: assistant`. Anthropic requires history to end on a user turn before generating.
+
+### Bugs Found & Fixed
+| Bug | Cause | Fix |
+|---|---|---|
+| `NoneType` crash in GeminiAgent | `response.text` can be `None` (safety filter / empty response); passed directly to regex | Added null-check in `GeminiAgent.generate()` — raises descriptive `ValueError` caught by retry loop |
+| `list index out of range` on user pass | History ended on `assistant` turn; Anthropic rejects this | Injected `[User is observing this round]` placeholder message on empty input |
+| Session continues after all agents silenced | No check existed after agent turns | Added early-exit check — session ends gracefully before prompting user |
+
+### Persona Changes
+The standoff revealed an **action hallucination** pattern: agents promise external actions (file creation, GitHub repos) that are impossible inside a text conversation. Root cause is that the personas didn't constrain what "actionable" means.
+
+Updated all three personas in `config.yaml`:
+- **Haiku:** Added — *"Actionable means a concrete decision the group can agree on in this conversation, not external work. After 3+ rounds on the same point, push for a final call."*
+- **Mini:** Added — *"Never promise external actions. Propose decisions the group can agree on here and now."*
+- **Flash:** Added — *"When the group circles the same point for multiple rounds, call it out and force a choice. Drive toward closure."*
+
+### Notes
+- Flash being silenced early (due to errors, not cost) removed the only agent with an explicit "organize and close" role, which likely made the standoff worse. A more resilient system would not rely on a single agent for loop-breaking behavior.
+- Token caps reset correctly between sessions — confirmed by log analysis. Flash's early silencing was purely error-driven.
+- The token cap was raised from 5,000 → 20,000 per agent after observing Haiku exhaust its budget in ~3 turns (input tokens grow each round as history accumulates).
+
+---
+
+*Add new entries below as testing continues.*
