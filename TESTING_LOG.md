@@ -77,3 +77,31 @@ Updated all three personas in `config.yaml`:
 ---
 
 *Add new entries below as testing continues.*
+
+---
+
+## Test 4 — Goal Update Mid-Session
+**Date:** 2026-02-28
+**Goal:** *"Discuss approaches to chunking text for a RAG pipeline"* → updated mid-session to *"Focus only on chunking strategies for code, not prose"*
+**Session:** `session_20260228_175440.jsonl`
+
+### Observations
+- **Goal change worked correctly.** All three agents pivoted immediately in the turn after the update, narrowing from general RAG chunking to AST-based code chunking within a single round. No agent referenced the old goal after the update.
+- **Standoff recurred** in rounds 8–9, same pattern as Test 3. Agents reached a productive conclusion (function-level AST chunking with docstrings and type hints) before stalling — an improvement over Test 3 where the loop produced no concrete output.
+- **No agents silenced.** All three participated through round 9. No API errors logged.
+- **Agents treated the user as an active domain expert.** Multiple instances of agents asking the user direct questions (*"What's your situation?", "Who's actually building this?"*) and one agent pausing the session entirely to wait for *"technical stakeholders"* to join. The user sent only one message in the entire session (the goal update).
+
+### What This Reveals
+The system prompt contained no instruction about the user's role. Without that context, all three LLMs defaulted to their training default: "helpful assistant awaiting user clarification." This caused agents to stall and address the user rather than make reasonable assumptions and proceed among themselves.
+
+This is a prompt engineering issue, not a code bug. The intended design is that the user is a light-touch observer who may occasionally redirect — not a collaborator with domain knowledge to provide.
+
+### Changes Made
+Added a `USER ROLE` section to `_build_system_prompt()` in `village/agent.py`, inserted between MEMORY and FORMAT so it is the last instruction before generation:
+
+> *"A human may occasionally send a short message to redirect the conversation or add a constraint. They are an observer, not a domain expert or active collaborator. Do not ask them questions, address them directly, or wait for their input. If the group needs to make a decision or assumption, make it among yourselves — state the assumption explicitly and move forward."*
+
+### Notes
+- Placement of USER ROLE immediately before FORMAT (the final section) is intentional — recency in the prompt has an outsized influence on model behavior.
+- The standoff limitation remains a Phase 1 ceiling. However, the agents now reach concrete conclusions before stalling (Test 4 produced a usable design decision; Test 3 did not).
+- Token usage: Gemini Flash approached the 20,000 cap by session end (~22,500 estimated total). May need cap adjustment for longer sessions or more verbose models.

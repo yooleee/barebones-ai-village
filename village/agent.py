@@ -94,7 +94,7 @@ def _build_system_prompt(
     thinking_enabled: bool,
 ) -> str:
     """
-    Assemble the per-turn system prompt from its four components.
+    Assemble the per-turn system prompt from its five components.
 
     Args:
         persona: Agent personality text from config.yaml.
@@ -107,10 +107,25 @@ def _build_system_prompt(
 
     Why:
         Keeping system prompt assembly in one place (rather than duplicating it
-        across three subclasses) is DRY. The structure follows the plan's four-part
-        format: PERSONA → GOAL → MEMORY → FORMAT.
+        across three subclasses) is DRY. The structure follows five parts:
+        PERSONA → GOAL → MEMORY → USER ROLE → FORMAT.
+        USER ROLE was added after testing revealed agents were treating the human
+        observer as a domain expert and stalling their discussion to wait for
+        clarifying input that was never coming.
     """
     memory_section = memory if memory else "No prior sessions."
+
+    # USER ROLE is placed after MEMORY and before FORMAT so it is read immediately
+    # before the format instruction — the last thing the model sees before generating.
+    # This placement gives it the strongest effect on output behavior.
+    user_role_instruction = (
+        "\n\nUSER ROLE: A human may occasionally send a short message to redirect "
+        "the conversation or add a constraint. They are an observer, not a domain "
+        "expert or active collaborator. Do not ask them questions, address them "
+        "directly, or wait for their input. If the group needs to make a decision "
+        "or assumption, make it among yourselves — state the assumption explicitly "
+        "and move forward."
+    )
 
     format_instruction = ""
     if thinking_enabled:
@@ -126,6 +141,7 @@ def _build_system_prompt(
         f"PERSONA:\n{persona}\n\n"
         f"CURRENT GOAL:\n{goal}\n\n"
         f"YOUR MEMORY FROM PRIOR SESSIONS:\n{memory_section}"
+        f"{user_role_instruction}"
         f"{format_instruction}"
     )
 
