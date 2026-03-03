@@ -29,6 +29,7 @@ def _make_config(max_turns: int = 2, cap: int = 10000) -> Config:
             inter_turn_delay_seconds=0.0,  # no sleep in tests
             per_agent_token_cap=cap,
             thinking_enabled=False,
+            user_input_enabled=True,
         ),
         pricing=Pricing(
             claude_haiku_input=0.80, claude_haiku_output=4.00,
@@ -181,8 +182,12 @@ class TestHistoryAppend:
         room = _make_room(agents=agents, max_turns=1)
         room.run("Test goal.")
 
-        # All three messages should be in history (role="assistant")
-        messages_in_history = [m["content"] for m in room._history]
-        assert "Haiku says hi." in messages_in_history
-        assert "Mini says hi."  in messages_in_history
-        assert "Flash says hi." in messages_in_history
+        # All three messages should be in history (role="assistant"), each
+        # prefixed with the agent's display name for attribution.
+        assistant_messages = [
+            m["content"] for m in room._history if m["role"] == "assistant"
+        ]
+        # Check that each agent's message appears with its label
+        assert any("[Haiku]: Haiku says hi." in m for m in assistant_messages)
+        assert any("[Gpt4o_mini]: Mini says hi." in m for m in assistant_messages)
+        assert any("[Gemini_flash]: Flash says hi." in m for m in assistant_messages)

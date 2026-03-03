@@ -23,6 +23,7 @@ def _make_config(per_agent_token_cap: int = 1000) -> Config:
         inter_turn_delay_seconds=0.0,
         per_agent_token_cap=per_agent_token_cap,
         thinking_enabled=False,
+        user_input_enabled=True,
     )
     pricing = Pricing(
         claude_haiku_input=0.80,

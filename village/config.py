@@ -61,6 +61,7 @@ class CostControls:
     inter_turn_delay_seconds: float
     per_agent_token_cap: int
     thinking_enabled: bool
+    user_input_enabled: bool
 
 
 @dataclass
@@ -144,6 +145,7 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
         inter_turn_delay_seconds=float(cc_raw["inter_turn_delay_seconds"]),
         per_agent_token_cap=int(cc_raw["per_agent_token_cap"]),
         thinking_enabled=bool(cc_raw["thinking_enabled"]),
+        user_input_enabled=bool(cc_raw["user_input_enabled"]),
     )
 
     # Build Pricing

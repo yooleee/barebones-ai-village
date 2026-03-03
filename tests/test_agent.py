@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from village.agent import (
     AgentResponse,
     _parse_thinking_and_message,
+    _collapse_consecutive_roles,
     _build_system_prompt,
     ClaudeAgent,
     OpenAIAgent,
@@ -74,6 +75,81 @@ class TestParseThinkingAndMessage:
         thinking, message = _parse_thinking_and_message(raw)
         assert thinking == "lots of space"
         assert message == "also space"
+
+
+# ---------------------------------------------------------------------------
+# Tests for _collapse_consecutive_roles
+# ---------------------------------------------------------------------------
+
+class TestCollapseConsecutiveRoles:
+    """Tests for the Gemini role-alternation fix.
+
+    Why this matters: Gemini's API rejects conversations where the same role
+    appears in consecutive turns. Our group chat naturally produces 3 consecutive
+    'assistant' messages per round (one per agent). This helper merges them
+    so Gemini sees a single 'assistant' turn containing all three contributions.
+    """
+
+    def test_no_change_when_roles_already_alternate(self):
+        """If roles already alternate, the output should match the input exactly."""
+        history = [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi there"},
+            {"role": "user", "content": "How are you?"},
+        ]
+        result = _collapse_consecutive_roles(history)
+        assert result == history
+
+    def test_merges_consecutive_assistant_messages(self):
+        """Three consecutive assistant messages (our per-round pattern) should
+        merge into one, joined by double newlines to preserve readability."""
+        history = [
+            {"role": "user", "content": "Goal: write a poem"},
+            {"role": "assistant", "content": "Haiku's contribution"},
+            {"role": "assistant", "content": "Mini's contribution"},
+            {"role": "assistant", "content": "Flash's contribution"},
+        ]
+        result = _collapse_consecutive_roles(history)
+        assert len(result) == 2  # user + one merged assistant
+        assert result[0]["role"] == "user"
+        assert result[1]["role"] == "assistant"
+        # All three contributions should be present in the merged message
+        assert "Haiku's contribution" in result[1]["content"]
+        assert "Mini's contribution" in result[1]["content"]
+        assert "Flash's contribution" in result[1]["content"]
+
+    def test_multi_round_pattern(self):
+        """Simulates 2 full rounds: each should collapse to user/assistant pairs."""
+        history = [
+            {"role": "user", "content": "Start"},
+            {"role": "assistant", "content": "Agent A round 1"},
+            {"role": "assistant", "content": "Agent B round 1"},
+            {"role": "assistant", "content": "Agent C round 1"},
+            {"role": "user", "content": "Observing"},
+            {"role": "assistant", "content": "Agent A round 2"},
+            {"role": "assistant", "content": "Agent B round 2"},
+        ]
+        result = _collapse_consecutive_roles(history)
+        # Expected: user, merged-assistant, user, merged-assistant
+        assert len(result) == 4
+        assert [m["role"] for m in result] == ["user", "assistant", "user", "assistant"]
+
+    def test_does_not_mutate_original_history(self):
+        """The shared history list must not be modified — other agents depend on it."""
+        history = [
+            {"role": "assistant", "content": "First"},
+            {"role": "assistant", "content": "Second"},
+        ]
+        original_len = len(history)
+        original_content = history[0]["content"]
+        _collapse_consecutive_roles(history)
+        # Original list should be untouched
+        assert len(history) == original_len
+        assert history[0]["content"] == original_content
+
+    def test_empty_history(self):
+        """Empty input should return empty output without errors."""
+        assert _collapse_consecutive_roles([]) == []
 
 
 # ---------------------------------------------------------------------------

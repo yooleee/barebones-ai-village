@@ -27,6 +27,31 @@ from village.cost_controller import UsageReport
 _console = Console()
 
 
+def show_autonomous_mode_notice() -> None:
+    """
+    Print a notice at session start when user input is disabled.
+
+    Args:
+        None.
+
+    Returns:
+        None. Prints to terminal.
+
+    Why:
+        Without this, a session running autonomously would look identical to one
+        where the user simply never typed anything — the difference should be
+        visible so the user knows the flag is active.
+    """
+    _console.print(
+        Panel(
+            "[dim]User input is disabled. The session will run autonomously "
+            "until the turn limit is reached or all agents are silenced.[/dim]",
+            border_style="dim white",
+            padding=(0, 1),
+        )
+    )
+
+
 def show_session_start(goal: str, agent_names: list[str]) -> None:
     """
     Print the session header with the current goal and participating agents.

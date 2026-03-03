@@ -53,8 +53,9 @@ def main() -> None:
 
     # Build the three provider agent adapters
     thinking_enabled = config.cost_controls.thinking_enabled
+    user_input_enabled = config.cost_controls.user_input_enabled
     try:
-        agents = build_agents(config, thinking_enabled)
+        agents = build_agents(config, thinking_enabled, user_input_enabled)
     except Exception as e:
         show_error(f"Failed to initialize agents: {e}")
         sys.exit(1)

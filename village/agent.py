@@ -87,47 +87,120 @@ def _parse_thinking_and_message(raw_text: str) -> tuple[str | None, str]:
         return None, raw_text.strip()
 
 
+def _collapse_consecutive_roles(history: list[dict]) -> list[dict]:
+    """
+    Merge consecutive messages with the same role into a single message.
+
+    Args:
+        history: Shared group chat history as list of {"role": str, "content": str}.
+
+    Returns:
+        A new list where consecutive same-role messages are merged. Each merged
+        message joins the original contents with double newlines, preserving the
+        order and full text of each contribution.
+
+    Why:
+        Gemini's API enforces strict role alternation: user/model turns must
+        alternate, and consecutive same-role messages cause a 400 error or a
+        silent empty response. Our shared history naturally produces 3 consecutive
+        "assistant" messages per round (one per agent). OpenAI and Anthropic are
+        lenient about this, but Gemini is not.
+
+        This is the standard fix used by LangChain, LibreChat, and other
+        multi-model frameworks that hit this constraint. The merge is done at
+        the adapter boundary (only for Gemini) so the shared history stays
+        untouched for the other providers.
+    """
+    if not history:
+        return []
+
+    collapsed = []
+    for msg in history:
+        # If the previous message has the same role, merge into it
+        if collapsed and collapsed[-1]["role"] == msg["role"]:
+            collapsed[-1]["content"] += "\n\n" + msg["content"]
+        else:
+            # Start a new entry (copy to avoid mutating the shared history)
+            collapsed.append({"role": msg["role"], "content": msg["content"]})
+
+    return collapsed
+
+
 def _build_system_prompt(
     persona: str,
     goal: str,
     memory: str | None,
     thinking_enabled: bool,
+    user_input_enabled: bool = True,
 ) -> str:
     """
-    Assemble the per-turn system prompt from its five components.
+    Assemble the per-turn system prompt from its components.
 
     Args:
         persona: Agent personality text from config.yaml.
         goal: Current user-set goal string.
         memory: Prior session summary, or None if this is the first session.
         thinking_enabled: Whether to include the [THINKING]/[MESSAGE] format instruction.
+        user_input_enabled: Whether the user can send messages this session. When
+                            False, the prompt tells agents no user is present so they
+                            stop addressing or waiting for one.
 
     Returns:
         A single string to pass as the system prompt for this turn.
 
     Why:
         Keeping system prompt assembly in one place (rather than duplicating it
-        across three subclasses) is DRY. The structure follows five parts:
+        across three subclasses) is DRY. The structure follows:
         PERSONA → GOAL → MEMORY → USER ROLE → FORMAT.
-        USER ROLE was added after testing revealed agents were treating the human
-        observer as a domain expert and stalling their discussion to wait for
-        clarifying input that was never coming.
+
+        FORMAT is always the last section because the output-format instruction
+        ([THINKING]/[MESSAGE]) needs maximum recency effect — especially for
+        Gemini Flash, which produced degenerate short responses when FORMAT was
+        not the final instruction. USER ROLE is placed immediately before FORMAT
+        so it is still prominent but does not displace the format instruction.
+
+        Memory framing was changed from passive context ("here's what you remember")
+        to an actionable instruction ("treat these as settled decisions") after
+        testing showed agents re-debated locked conclusions from prior sessions.
     """
-    memory_section = memory if memory else "No prior sessions."
+    # Memory framing: "settled decisions" rather than passive context.
+    # Prior version said "YOUR MEMORY FROM PRIOR SESSIONS:" which agents treated
+    # as background information to re-evaluate. The new framing explicitly tells
+    # them to build forward, not re-litigate.
+    if memory:
+        memory_section = (
+            f"PRIOR SESSION MEMORY (treat decisions below as settled — "
+            f"build forward, do not re-debate):\n{memory}"
+        )
+    else:
+        memory_section = "No prior sessions."
 
-    # USER ROLE is placed after MEMORY and before FORMAT so it is read immediately
-    # before the format instruction — the last thing the model sees before generating.
-    # This placement gives it the strongest effect on output behavior.
-    user_role_instruction = (
-        "\n\nUSER ROLE: A human may occasionally send a short message to redirect "
-        "the conversation or add a constraint. They are an observer, not a domain "
-        "expert or active collaborator. Do not ask them questions, address them "
-        "directly, or wait for their input. If the group needs to make a decision "
-        "or assumption, make it among yourselves — state the assumption explicitly "
-        "and move forward."
-    )
+    # USER ROLE: conditional on whether the user can actually send messages.
+    # When user_input_enabled=False, we tell agents flatly that no user is present.
+    # When True, we describe the user as a passive observer who may occasionally redirect.
+    # In both cases, the instruction is embedded in FORMAT (the last section) for
+    # maximum recency effect — testing showed a standalone section was ignored.
+    if user_input_enabled:
+        user_role_line = (
+            "A human observer may occasionally send a brief message to redirect "
+            "the conversation or add a constraint. They are NOT a collaborator or "
+            "domain expert. Do not ask them questions or wait for their input. "
+            "Make all decisions among the agents."
+        )
+    else:
+        user_role_line = (
+            "IMPORTANT: There is no active user in this conversation. Messages "
+            "marked as 'user' are system placeholders. Do not ask questions to "
+            "the user, do not wait for user input, and do not reference the user. "
+            "All decisions must be made among the agents."
+        )
 
-    format_instruction = ""
+    # USER ROLE is placed before FORMAT so that FORMAT remains the very last
+    # instruction in the prompt. Testing showed that when user_role_line came
+    # AFTER FORMAT, Gemini Flash lost track of the [THINKING]/[MESSAGE] output
+    # structure and produced degenerate short responses. Keeping FORMAT last
+    # gives the output-format instruction maximum recency effect across all
+    # three providers.
     if thinking_enabled:
         format_instruction = (
             "\n\nFORMAT: Start your response with [THINKING] followed by 2-3 sentences "
@@ -140,8 +213,8 @@ def _build_system_prompt(
     return (
         f"PERSONA:\n{persona}\n\n"
         f"CURRENT GOAL:\n{goal}\n\n"
-        f"YOUR MEMORY FROM PRIOR SESSIONS:\n{memory_section}"
-        f"{user_role_instruction}"
+        f"{memory_section}\n\n"
+        f"{user_role_line}"
         f"{format_instruction}"
     )
 
@@ -160,9 +233,10 @@ class Agent(ABC):
         when the method is first called, not at class definition time.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool) -> None:
+    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
         self.config = config
         self.thinking_enabled = thinking_enabled
+        self.user_input_enabled = user_input_enabled
         # Expose frequently accessed fields directly to avoid config.config.name chains
         self.name = config.name
         self.display_name = config.display_name
@@ -209,6 +283,7 @@ class Agent(ABC):
             goal=goal,
             memory=memory,
             thinking_enabled=self.thinking_enabled,
+            user_input_enabled=self.user_input_enabled,
         )
 
 
@@ -226,8 +301,8 @@ class ClaudeAgent(Agent):
         subclass handles that SDK-specific detail so ChatRoom doesn't have to.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool) -> None:
-        super().__init__(config, thinking_enabled)
+    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled)
         # anthropic.Anthropic() reads ANTHROPIC_API_KEY from the environment automatically
         self._client = anthropic.Anthropic()
 
@@ -288,8 +363,8 @@ class OpenAIAgent(Agent):
         list before each call so the API sees the correct message structure.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool) -> None:
-        super().__init__(config, thinking_enabled)
+    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled)
         # openai.OpenAI() reads OPENAI_API_KEY from the environment automatically
         self._client = openai.OpenAI()
 
@@ -343,6 +418,65 @@ class OpenAIAgent(Agent):
         )
 
 
+def _build_gemini_diagnostic(response, contents_sent: list) -> str:
+    """
+    Build a detailed diagnostic string from a Gemini response that returned no text.
+
+    Args:
+        response: The raw Gemini API response object.
+        contents_sent: The list of Content objects that were sent to the API, so we
+                       can inspect the conversation shape that triggered the issue.
+
+    Returns:
+        A multi-line string with all available diagnostic info.
+
+    Why:
+        Gemini Flash intermittently returns empty responses with finish_reason=STOP
+        (not SAFETY), which means the model considers the empty output valid. Google's
+        dashboard doesn't flag these as errors either. Without inspecting the full
+        response structure, the root cause is invisible. This function exists purely
+        for debugging and should be removed or reduced once the issue is understood.
+    """
+    lines = []
+
+    # --- Candidate-level info ---
+    lines.append(f"  candidates count: {len(response.candidates) if response.candidates else 0}")
+    if response.candidates:
+        for i, cand in enumerate(response.candidates):
+            lines.append(f"  candidate[{i}].finish_reason: {cand.finish_reason}")
+            lines.append(f"  candidate[{i}].safety_ratings: {cand.safety_ratings}")
+            # Inspect the content/parts structure
+            if hasattr(cand, "content") and cand.content:
+                lines.append(f"  candidate[{i}].content.role: {cand.content.role}")
+                if cand.content.parts:
+                    for j, part in enumerate(cand.content.parts):
+                        lines.append(f"  candidate[{i}].content.parts[{j}]: {repr(part)}")
+                else:
+                    lines.append(f"  candidate[{i}].content.parts: [] (empty)")
+            else:
+                lines.append(f"  candidate[{i}].content: None")
+
+    # --- Usage metadata ---
+    if response.usage_metadata:
+        lines.append(f"  usage.prompt_token_count: {response.usage_metadata.prompt_token_count}")
+        lines.append(f"  usage.candidates_token_count: {response.usage_metadata.candidates_token_count}")
+        lines.append(f"  usage.total_token_count: {response.usage_metadata.total_token_count}")
+
+    # --- Conversation shape sent (roles + content length, not full text) ---
+    lines.append(f"  contents_sent count: {len(contents_sent)}")
+    for i, content in enumerate(contents_sent):
+        # content may be a genai_types.Content or a dict depending on construction
+        if hasattr(content, "role"):
+            role = content.role
+            text_len = sum(len(p.text) for p in content.parts if hasattr(p, "text") and p.text)
+        else:
+            role = content.get("role", "?")
+            text_len = len(content.get("content", ""))
+        lines.append(f"    [{i}] role={role}, text_length={text_len}")
+
+    return "\n".join(lines)
+
+
 class GeminiAgent(Agent):
     """
     Agent adapter for Google's Gemini models (gemini-1.5-flash).
@@ -354,8 +488,8 @@ class GeminiAgent(Agent):
         handles that translation.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool) -> None:
-        super().__init__(config, thinking_enabled)
+    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled)
         # google-genai SDK uses a Client object (unlike the old genai.configure() global).
         # The Client reads GOOGLE_API_KEY from the environment automatically.
         self._client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
@@ -385,10 +519,15 @@ class GeminiAgent(Agent):
         """
         system_prompt = self.build_system_prompt(goal, memory)
 
-        # Convert shared history format → Gemini Content format.
+        # Gemini enforces strict role alternation (user/model must alternate).
+        # Our shared history has 3 consecutive "assistant" messages per round
+        # (one per agent). Collapse them before converting to Gemini format.
+        collapsed = _collapse_consecutive_roles(history)
+
+        # Convert collapsed history → Gemini Content format.
         # Gemini uses "user"/"model" roles; our shared format uses "user"/"assistant".
         gemini_contents = []
-        for msg in history:
+        for msg in collapsed:
             role = "model" if msg["role"] == "assistant" else "user"
             gemini_contents.append(
                 genai_types.Content(role=role, parts=[genai_types.Part(text=msg["content"])])
@@ -407,22 +546,21 @@ class GeminiAgent(Agent):
 
         raw_text = response.text
 
-        # response.text is None when Gemini's safety filters block the output or
-        # the model returns an empty candidates list. Passing None to
-        # _parse_thinking_and_message() causes "expected string, got NoneType".
-        # Raise here so the retry loop in ChatRoom catches it and reports a clean error.
+        # response.text is None when Gemini returns an empty or blocked response.
+        # Dump the full response structure for diagnostics — this has been hard to
+        # debug because finish_reason is STOP (not SAFETY), meaning the model
+        # considers the empty response a valid completion.
         if raw_text is None:
-            finish_reason = "unknown"
-            if response.candidates:
-                finish_reason = str(response.candidates[0].finish_reason)
+            diag = _build_gemini_diagnostic(response, gemini_contents)
             raise ValueError(
-                f"Gemini returned no text content (finish_reason: {finish_reason}). "
-                "Response may have been blocked by safety filters."
+                f"Gemini returned no text content.\n{diag}"
             )
 
-        # Gemini usage metadata lives in response.usage_metadata
-        input_tokens = response.usage_metadata.prompt_token_count
-        output_tokens = response.usage_metadata.candidates_token_count
+        # Gemini usage metadata lives in response.usage_metadata.
+        # Either field can be None when Gemini returns a partial or filtered
+        # response — default to 0 so downstream arithmetic (+=) doesn't TypeError.
+        input_tokens = response.usage_metadata.prompt_token_count or 0
+        output_tokens = response.usage_metadata.candidates_token_count or 0
 
         thinking, message = _parse_thinking_and_message(raw_text)
         return AgentResponse(
@@ -434,13 +572,16 @@ class GeminiAgent(Agent):
         )
 
 
-def build_agents(config, thinking_enabled: bool) -> list[Agent]:
+def build_agents(config, thinking_enabled: bool, user_input_enabled: bool = True) -> list[Agent]:
     """
     Construct all three provider agents from the loaded Config.
 
     Args:
         config: The top-level Config dataclass (from village/config.py).
         thinking_enabled: Whether to request chain-of-thought blocks.
+        user_input_enabled: Whether the user can send messages. Passed into each
+                            agent's system prompt so the USER ROLE instruction
+                            matches the actual session mode.
 
     Returns:
         List of Agent subclass instances in round-robin order: [haiku, gpt4o_mini, gemini_flash].
@@ -451,7 +592,7 @@ def build_agents(config, thinking_enabled: bool) -> list[Agent]:
     """
     agent_configs = config.agents
     return [
-        ClaudeAgent(agent_configs["haiku"], thinking_enabled),
-        OpenAIAgent(agent_configs["gpt4o_mini"], thinking_enabled),
-        GeminiAgent(agent_configs["gemini_flash"], thinking_enabled),
+        ClaudeAgent(agent_configs["haiku"], thinking_enabled, user_input_enabled),
+        OpenAIAgent(agent_configs["gpt4o_mini"], thinking_enabled, user_input_enabled),
+        GeminiAgent(agent_configs["gemini_flash"], thinking_enabled, user_input_enabled),
     ]
