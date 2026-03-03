@@ -26,11 +26,12 @@ Three agents participate in a round-robin conversation, each backed by a differe
 
 Each session:
 - Runs for up to 10 rounds (configurable)
-- Lets the user inject messages or pass each round
+- Supports interactive mode (user injects messages) or autonomous mode (`user_input_enabled: false`)
 - Supports mid-session goal updates (`goal: <new goal>`)
+- Labels all messages with agent names (`[Haiku]: ...`) for attribution in shared history
 - Logs the full transcript as JSONL in `logs/`
 - Generates a per-agent memory summary at shutdown, stored in `data/memory/`
-- Picks up prior session memory on the next run
+- Picks up prior session memory on the next run — framed as settled decisions to build forward from
 
 Cost controls are enforced per-agent via a configurable token cap. All parameters — model names, personas, token caps, pricing — live in `config.yaml`.
 
@@ -44,6 +45,13 @@ main.py → ChatRoom → [ClaudeAgent, OpenAIAgent, GeminiAgent]
 ```
 
 **Pattern:** Sequential orchestration with message-passing. Agents don't call each other — all communication flows through a shared history list. No framework; no async; no database.
+
+### Phase 1 Testing
+
+12 test sessions were run across a range of goals (creative writing, technical debate, collaborative design, memory persistence). Key findings and the full session-by-session analysis are documented in:
+
+- `TESTING_LOG.md` — Detailed per-session observations, bugs, and fixes
+- `PHASE_1_RETROSPECTIVE.md` — Summary of what worked, what broke, and Phase 2 directions
 
 ---
 
@@ -65,7 +73,7 @@ cp .env.example .env
 python3 main.py
 ```
 
-You'll be prompted for a goal. Type a message each round to join the conversation, or press Enter to pass. Type `goal: <new goal>` to redirect the agents mid-session.
+You'll be prompted for a goal. In interactive mode, type a message each round to join the conversation, or press Enter to pass. Type `goal: <new goal>` to redirect the agents mid-session. Set `user_input_enabled: false` in `config.yaml` for fully autonomous sessions.
 
 ---
 
@@ -77,16 +85,11 @@ All runtime parameters are in `config.yaml`:
 cost_controls:
   max_turns_per_session: 10
   per_agent_token_cap: 20000
-  thinking_enabled: true        # set false to save ~30% tokens
+  thinking_enabled: true         # set false to save ~30% tokens
+  user_input_enabled: false      # set true for interactive mode
 ```
 
 Agent personas, model names, and per-million-token prices are also in `config.yaml` — no code changes needed to experiment with them.
-
----
-
-## What's Coming (Phase 2)
-
-Tool access: agents will be able to call real tools (web search, code execution). This requires a tool registry and a tool-use loop inside each provider's `generate()` method. The adapter pattern already isolates provider-specific logic, so the orchestration layer won't change.
 
 ---
 
@@ -103,6 +106,7 @@ barebones-ai-village/
 │   ├── memory.py            # Per-agent session summaries
 │   ├── display.py           # All terminal output (rich)
 │   └── config.py            # Config dataclasses
-├── tests/                   # Unit tests (mocked API calls)
-└── data/memory/             # Auto-created; stores agent memory JSONs
+├── tests/                   # 40 unit tests (mocked API calls)
+├── logs/                    # Auto-created; JSONL session transcripts
+└── data/memory/             # Auto-created; per-agent memory JSONs
 ```
