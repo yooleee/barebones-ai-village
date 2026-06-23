@@ -20,7 +20,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from village.agent import Agent
+from village.agent import Agent, _parse_complete_vote
 from village.cost_controller import CostController
 from village.display import (
     show_session_start,
@@ -31,6 +31,8 @@ from village.display import (
     show_user_message,
     prompt_user,
     show_session_summary,
+    show_completion_vote,
+    show_goal_complete,
     show_info,
     show_error,
 )
@@ -38,16 +40,18 @@ import village.memory as memory_module
 from village.config import Config
 
 
-# JSONL session logs are written here, relative to project root
-LOGS_DIR = Path("logs")
+# Base directory for JSONL session logs, relative to project root.
+# Actual logs go into a phase subdirectory (e.g., logs/phase_2a/).
+LOGS_BASE_DIR = Path("logs")
 
 
-def _open_session_log() -> tuple[Path, object]:
+def _open_session_log(log_phase: str = "default") -> tuple[Path, object]:
     """
     Create a new JSONL log file for this session with a timestamped filename.
 
     Args:
-        None.
+        log_phase: Phase subdirectory name (e.g., "phase_1", "phase_2a").
+                   Read from config.yaml's cost_controls.log_phase field.
 
     Returns:
         Tuple of (log_path, open file handle). Caller is responsible for closing.
@@ -56,10 +60,12 @@ def _open_session_log() -> tuple[Path, object]:
         A new file per session (not one appended file) keeps logs self-contained
         and easy to diff or archive. JSONL (one JSON object per line) makes logs
         machine-readable without loading the entire file as a single JSON array.
+        Phase subdirectories keep logs organized as the project grows.
     """
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    logs_dir = LOGS_BASE_DIR / log_phase
+    logs_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = LOGS_DIR / f"session_{timestamp}.jsonl"
+    path = logs_dir / f"session_{timestamp}.jsonl"
     return path, open(path, "w", encoding="utf-8")
 
 
@@ -115,19 +121,22 @@ def _log_turn(
 
 def _build_memory_summary_prompt(agent_name: str, transcript: list[dict]) -> str:
     """
-    Build the prompt used to ask an agent to summarize the session for memory.
+    Build the prompt used to ask an agent to summarize the session for structured memory.
 
     Args:
         agent_name: The agent's internal name (used to address it by persona).
         transcript: List of {"role", "content"} dicts from the full session.
 
     Returns:
-        A prompt string asking the agent to write a brief session summary.
+        A prompt string asking the agent to write a structured session summary
+        with SUMMARY, MY_CONTRIBUTIONS, and OPEN_QUESTIONS sections.
 
     Why:
-        Each agent generates its OWN summary rather than sharing a single one.
-        This gives each agent a slightly different perspective on what happened,
-        which is more realistic and produces more interesting cross-session behavior.
+        Each agent generates its OWN structured summary rather than sharing one.
+        The structured format allows automatic parsing into the personal memory
+        schema. Each field serves a purpose: SUMMARY captures what happened,
+        MY_CONTRIBUTIONS reinforces the agent's distinct voice, and OPEN_QUESTIONS
+        seeds the next session with unresolved threads.
     """
     transcript_text = "\n".join(
         f"[{msg['role'].upper()}]: {msg['content']}" for msg in transcript
@@ -135,10 +144,151 @@ def _build_memory_summary_prompt(agent_name: str, transcript: list[dict]) -> str
     return (
         f"Below is the transcript of the AI Village session you just participated in.\n\n"
         f"{transcript_text}\n\n"
-        f"In 3-5 sentences, write a first-person summary of this session from your perspective. "
-        f"Focus on: what the group discussed, any decisions or conclusions reached, "
-        f"and what you personally contributed. This summary will be your memory for the next session."
+        f"Respond in this exact format:\n"
+        f"SUMMARY: <2-3 sentences of what the group discussed and decided>\n"
+        f"MY_CONTRIBUTIONS: <1-2 sentences about your specific contributions>\n"
+        f"OPEN_QUESTIONS: <comma-separated list, or \"none\">"
     )
+
+
+def _parse_structured_summary(raw_text: str) -> dict:
+    """
+    Parse a structured summary response into its component fields.
+
+    Args:
+        raw_text: The raw text response from the summary prompt, expected to
+                  contain SUMMARY:, MY_CONTRIBUTIONS:, and OPEN_QUESTIONS: lines.
+
+    Returns:
+        Dict with keys "summary", "my_contributions", "open_questions".
+        If parsing fails, returns reasonable defaults using the raw text.
+
+    Why:
+        Agents may not perfectly follow the format — they sometimes add extra
+        text or reorder the sections. This parser is resilient: it extracts
+        what it can and falls back to the raw text if needed, so we always
+        get usable memory even if the format is imperfect.
+    """
+    import re
+
+    summary = ""
+    contributions = ""
+    open_questions: list[str] = []
+
+    # Extract each section using regex — flexible about whitespace and ordering
+    summary_match = re.search(r"SUMMARY:\s*(.+?)(?=MY_CONTRIBUTIONS:|OPEN_QUESTIONS:|$)", raw_text, re.DOTALL)
+    contributions_match = re.search(r"MY_CONTRIBUTIONS:\s*(.+?)(?=SUMMARY:|OPEN_QUESTIONS:|$)", raw_text, re.DOTALL)
+    questions_match = re.search(r"OPEN_QUESTIONS:\s*(.+?)(?=SUMMARY:|MY_CONTRIBUTIONS:|$)", raw_text, re.DOTALL)
+
+    if summary_match:
+        summary = summary_match.group(1).strip()
+    else:
+        # Fallback: use the whole response as the summary
+        summary = raw_text.strip()
+
+    if contributions_match:
+        contributions = contributions_match.group(1).strip()
+    else:
+        contributions = "Not parsed from response."
+
+    if questions_match:
+        raw_questions = questions_match.group(1).strip()
+        if raw_questions.lower() != "none" and raw_questions:
+            # Split on commas and clean up each question
+            open_questions = [q.strip() for q in raw_questions.split(",") if q.strip()]
+
+    return {
+        "summary": summary,
+        "my_contributions": contributions,
+        "open_questions": open_questions,
+    }
+
+
+def _build_decision_extraction_prompt(transcript: list[dict]) -> str:
+    """
+    Build the prompt to ask an agent to list concrete group decisions.
+
+    Args:
+        transcript: Full session history as list of role/content dicts.
+
+    Returns:
+        Prompt string asking for DECISION: prefixed lines.
+
+    Why:
+        Each agent independently lists what they think the group decided.
+        By comparing across agents, we can identify consensus decisions
+        (items that appear in 2+ lists). This is more robust than asking
+        a single agent — it avoids one agent's bias dominating the record.
+    """
+    transcript_text = "\n".join(
+        f"[{msg['role'].upper()}]: {msg['content']}" for msg in transcript
+    )
+    return (
+        f"Below is the transcript of the session you just participated in.\n\n"
+        f"{transcript_text}\n\n"
+        f"List the concrete decisions your group reached this session.\n"
+        f"One decision per line, prefixed with \"DECISION:\".\n"
+        f"Only include things the group explicitly agreed on.\n"
+        f"If no concrete decisions were made, respond with: DECISION: none"
+    )
+
+
+def _build_decision_merger_prompt(agent_decisions: dict[str, list[str]]) -> str:
+    """
+    Build the prompt for the consensus merger — one agent reviews all lists.
+
+    Args:
+        agent_decisions: Dict mapping agent display name → list of decision strings.
+
+    Returns:
+        Prompt string asking the merger to identify consensus decisions.
+
+    Why:
+        The merger uses a simple voting rule: decisions that appear in at least
+        2 of the 3 lists are considered consensus. This is robust to one agent
+        being wrong or hallucinating a decision. We use the cheapest agent
+        (Haiku) for this task since it's a classification/comparison task.
+    """
+    lines = [
+        "Three agents each listed what they think the group decided this session.",
+        "Identify decisions that appear in at least two of the three lists.",
+        "Write one clean DECISION: per line for each confirmed consensus decision.",
+        "If no decisions appear in 2+ lists, respond with: DECISION: none",
+        "",
+    ]
+
+    for agent_name, decisions in agent_decisions.items():
+        lines.append(f"--- {agent_name} ---")
+        for d in decisions:
+            lines.append(f"  {d}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def _parse_decisions(raw_text: str) -> list[str]:
+    """
+    Parse DECISION: prefixed lines from a raw agent response.
+
+    Args:
+        raw_text: The raw text response containing DECISION: lines.
+
+    Returns:
+        List of decision strings (without the DECISION: prefix).
+        Returns empty list if no valid decisions found or if "none" is the only decision.
+
+    Why:
+        Simple line-by-line parsing with a prefix check. Robust to agents
+        adding extra commentary between decisions.
+    """
+    decisions = []
+    for line in raw_text.strip().split("\n"):
+        line = line.strip()
+        if line.upper().startswith("DECISION:"):
+            content = line[len("DECISION:"):].strip()
+            if content.lower() != "none" and content:
+                decisions.append(content)
+    return decisions
 
 
 def _build_fallback_summary(
@@ -192,7 +342,7 @@ class ChatRoom:
         agents: List of Agent subclass instances in turn order.
         cost_controller: CostController instance for budget tracking.
         config: Top-level Config dataclass for session parameters.
-        memories: Dict mapping agent name → prior session summary (or None).
+        memories: Structured memory dict with "personal" and "shared" keys.
 
     Why:
         ChatRoom is intentionally thin — it coordinates calls to the other
@@ -206,7 +356,7 @@ class ChatRoom:
         agents: list[Agent],
         cost_controller: CostController,
         config: Config,
-        memories: dict[str, str | None],
+        memories: dict,
     ) -> None:
         self._agents = agents
         self._cost = cost_controller
@@ -249,7 +399,7 @@ class ChatRoom:
         # adding a defensive patch inside ClaudeAgent.
         self._history.append({"role": "user", "content": f"Let's get started. Our goal: {goal}"})
 
-        log_path, log_file = _open_session_log()
+        log_path, log_file = _open_session_log(self._config.cost_controls.log_phase)
         show_info(f"Logging session to {log_path}")
 
         try:
@@ -275,6 +425,10 @@ class ChatRoom:
             logic independently and keeps run() readable as a high-level summary.
         """
         for round_num in range(1, self._max_turns + 1):
+            # Track [COMPLETE] votes per round — reset each round so votes
+            # always reflect the current state, not stale prior-round opinions.
+            complete_votes: set[str] = set()
+
             # --- Agent turns (one per agent in round-robin order) ---
             for turn_num, agent in enumerate(self._agents, start=1):
                 if not self._cost.budget_remaining(agent.name):
@@ -290,10 +444,15 @@ class ChatRoom:
 
                 while error_count < max_error_count:
                     try:
+                        # Extract structured memory for this agent from the
+                        # memories dict. personal_memories is keyed by agent name;
+                        # shared_memory is the same for all agents.
+                        personal_memories = self._memories.get("personal", {})
                         response = agent.generate(
                             history=self._history,
                             goal=goal,
-                            memory=self._memories.get(agent.name),
+                            personal_memory=personal_memories.get(agent.name),
+                            shared_memory=self._memories.get("shared"),
                         )
                         break  # success — exit the retry loop immediately
                     except Exception as e:
@@ -340,8 +499,24 @@ class ChatRoom:
                     turn_num=turn_num,
                 )
 
+                # Check if this agent voted [COMPLETE] in their message
+                if _parse_complete_vote(response.message):
+                    complete_votes.add(agent.name)
+                    show_completion_vote(agent.display_name, agent.color)
+
                 # Sleep between agent turns to stay within provider rate limits
                 time.sleep(self._delay)
+
+            # --- Check for [COMPLETE] consensus ---
+            # Active agents = those not silenced (still contributing to the discussion).
+            # If all active agents voted [COMPLETE] this round, the goal is achieved.
+            active_agents = {
+                a.name for a in self._agents
+                if not self._cost._usage[a.name].silenced
+            }
+            if active_agents and complete_votes >= active_agents:
+                show_goal_complete()
+                return goal
 
             # --- Early exit if all agents are silenced ---
             # Check after every agent round. If nobody can respond, prompting the
@@ -416,7 +591,12 @@ class ChatRoom:
 
     def _shutdown(self, log_path: Path) -> None:
         """
-        Run end-of-session cleanup: display summary, save agent memories.
+        Run end-of-session cleanup: display summary, save structured memories.
+
+        The shutdown process has three passes:
+        1. Personal summaries — each agent summarizes the session (structured format)
+        2. Decision extraction — each agent lists concrete group decisions
+        3. Consensus merger — one agent (cheapest) identifies decisions in 2+ lists
 
         Args:
             log_path: Path to the completed session JSONL log file.
@@ -427,21 +607,38 @@ class ChatRoom:
         Why:
             Shutdown is separated so run() can call it from a finally block,
             guaranteeing memory is saved even if the session loop raised an error.
+            The 3-pass consensus extraction is more robust than asking a single
+            agent — it avoids one agent's bias dominating the shared record.
         """
         # Show cost/token summary table
         report = self._cost.get_report()
         show_session_summary(report)
 
-        # Ask each agent to summarize the session for its memory file.
-        # Agents silenced by errors (not budget) get a fallback summary instead
-        # of another API call that would likely fail again.
+        # Determine the session number for this session
+        # Check existing personal memory files to find the current session count
+        session_count = 1
+        for agent in self._agents:
+            personal = self._memories.get("personal", {}).get(agent.name)
+            if personal and personal.get("session_count", 0) >= session_count:
+                session_count = personal["session_count"] + 1
+                break
+
+        # Extract the goal from the seed message in history
+        goal = "Unknown goal"
+        if self._history:
+            # The first message is always "Let's get started. Our goal: <goal>"
+            first_msg = self._history[0].get("content", "")
+            if "Our goal:" in first_msg:
+                goal = first_msg.split("Our goal:")[-1].strip()
+
+        # --- Pass 1: Personal structured summaries ---
         show_info("Generating memory summaries...")
+        available_agents = []  # agents that can make API calls (not error-silenced)
+
         for agent in self._agents:
             usage = self._cost._usage.get(agent.name)
 
-            # Detect error-silenced agents: silenced=True but tokens well below cap.
-            # Budget-silenced agents have total_tokens >= cap; error-silenced agents
-            # were silenced manually in the retry loop after 3 consecutive API failures.
+            # Detect error-silenced agents: silenced=True but tokens well below cap
             error_silenced = (
                 usage is not None
                 and usage.silenced
@@ -449,35 +646,108 @@ class ChatRoom:
             )
 
             if error_silenced:
-                # Don't attempt an API call — the same failure will likely recur.
-                # Save a fallback summary built from what we know about the session.
+                # Save a fallback summary in structured format
                 fallback = _build_fallback_summary(
                     agent_name=agent.display_name,
                     turns_taken=usage.turns_taken if usage else 0,
                     total_rounds=self._max_turns,
                     history=self._history,
                 )
-                memory_module.save(agent.name, fallback)
+                reflection = {
+                    "session": session_count,
+                    "goal": goal,
+                    "summary": fallback,
+                    "my_contributions": "Agent was silenced due to API errors.",
+                    "open_questions": [],
+                }
+                memory_module.save_personal(agent.name, reflection, session_count)
                 show_info(
                     f"Memory saved for {agent.display_name} (fallback — "
-                    f"agent was silenced after {usage.turns_taken} turn(s) due to errors)."
+                    f"silenced after {usage.turns_taken} turn(s) due to errors)."
                 )
                 continue
 
             try:
                 summary_prompt = _build_memory_summary_prompt(agent.name, self._history)
-                # Use a minimal history (just the summary request) for the memory call
                 summary_history = [{"role": "user", "content": summary_prompt}]
                 summary_response = agent.generate(
                     history=summary_history,
                     goal="Summarize this session for your memory.",
-                    memory=None,  # don't pass prior memory into the summary call
                 )
-                # The summary is in response.message (thinking is discarded)
-                memory_module.save(agent.name, summary_response.message)
+                # Parse the structured response into components
+                parsed = _parse_structured_summary(summary_response.message)
+                reflection = {
+                    "session": session_count,
+                    "goal": goal,
+                    "summary": parsed["summary"],
+                    "my_contributions": parsed["my_contributions"],
+                    "open_questions": parsed["open_questions"],
+                }
+                memory_module.save_personal(agent.name, reflection, session_count)
+                available_agents.append(agent)
                 show_info(f"Memory saved for {agent.display_name}.")
             except Exception as e:
-                # Memory saving failure is non-critical — log and continue
                 show_error(f"Failed to save memory for {agent.display_name}: {e}")
+
+        # --- Pass 2: Decision extraction (each agent lists decisions) ---
+        agent_decisions: dict[str, list[str]] = {}
+        if available_agents:
+            show_info("Extracting consensus decisions...")
+            for agent in available_agents:
+                try:
+                    decision_prompt = _build_decision_extraction_prompt(self._history)
+                    decision_history = [{"role": "user", "content": decision_prompt}]
+                    decision_response = agent.generate(
+                        history=decision_history,
+                        goal="List the decisions from this session.",
+                    )
+                    decisions = _parse_decisions(decision_response.message)
+                    agent_decisions[agent.display_name] = decisions
+                except Exception as e:
+                    show_error(f"Failed to extract decisions from {agent.display_name}: {e}")
+
+        # --- Pass 3: Consensus merger (cheapest agent merges the lists) ---
+        if len(agent_decisions) >= 2:
+            # Use the first available agent (Haiku is first in the list, cheapest)
+            merger_agent = available_agents[0]
+            try:
+                merger_prompt = _build_decision_merger_prompt(agent_decisions)
+                merger_history = [{"role": "user", "content": merger_prompt}]
+                merger_response = merger_agent.generate(
+                    history=merger_history,
+                    goal="Identify consensus decisions.",
+                )
+                consensus_decisions = _parse_decisions(merger_response.message)
+
+                if consensus_decisions:
+                    decision_entry = {
+                        "session": session_count,
+                        "goal": goal,
+                        "items": consensus_decisions,
+                    }
+                    memory_module.save_shared([decision_entry], session_count)
+                    show_info(
+                        f"Shared memory saved: {len(consensus_decisions)} consensus decision(s)."
+                    )
+                else:
+                    show_info("No consensus decisions identified this session.")
+            except Exception as e:
+                show_error(f"Failed to merge consensus decisions: {e}")
+        elif agent_decisions:
+            # Only one agent could extract decisions — save them directly
+            # (no merger needed, but less confidence in consensus)
+            only_agent_name = list(agent_decisions.keys())[0]
+            single_decisions = agent_decisions[only_agent_name]
+            if single_decisions:
+                decision_entry = {
+                    "session": session_count,
+                    "goal": goal,
+                    "items": single_decisions,
+                }
+                memory_module.save_shared([decision_entry], session_count)
+                show_info(
+                    f"Shared memory saved: {len(single_decisions)} decision(s) "
+                    f"(from {only_agent_name} only — others unavailable)."
+                )
 
         show_info(f"Session log saved to {log_path}")

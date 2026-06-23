@@ -430,4 +430,161 @@ The memory persistence system now works as designed. The combination of three fi
 
 ---
 
-*Add new entries below as testing continues.*
+---
+
+# Phase 2a Testing Plan
+
+Phase 2a introduced three features: structured stopping (`[COMPLETE]` vote), structured memory (personal + shared JSON), and web search (Tavily + Jina Reader). This testing plan validates each feature individually and in combination, while providing a direct comparison to Phase 1 baselines.
+
+**Setup notes:**
+- Memory files cleared before Test 13 (Phase 1 data preserved in `logs/phase_1/`)
+- Session logs now write to `logs/phase_2a/` (configurable via `config.yaml` → `log_phase`)
+- Test pollution bug fixed: pytest no longer writes to real `data/memory/`
+- 90 unit tests passing before live testing begins
+
+## Key Metrics to Track (Every Test)
+
+| Metric | What It Measures | Phase 1 Baseline |
+|--------|-----------------|-----------------|
+| Rounds to decision | Efficiency — how fast agents converge | 7 rounds (Tests 6, 11) |
+| Looping rounds (post-decision) | Structured stopping effectiveness | 30-54% of turns wasted (Tests 3-7) |
+| Early exit via `[COMPLETE]`? | Whether agents use the voting mechanism | N/A (new feature) |
+| Rounds completed / max_turns | Session utilization | Usually hit max_turns |
+| Agents silenced | Gemini stability | Flash silenced in 4/12 Phase 1 tests |
+| User-addressing instances | USER ROLE instruction adherence | 0 after Test 7 fix |
+| Token usage per agent | Cost and balance across providers | Gemini ~20% higher |
+| Memory file quality | Structured summary parsing | N/A (new schema) |
+| Web search invocations | Tool use frequency | N/A (new feature) |
+| Genuine disagreement instances | Convergence ceiling progress | 0 in Phase 1 |
+
+---
+
+## Tier 1: Baseline Replication (Tests 13-15)
+
+Repeat Phase 1 test scenarios with Phase 2a code. Web search OFF. Goal: establish a direct comparison — do structured stopping and structured memory alone improve session quality?
+
+### Test 13 — Baseline: Creative Task
+**Goal:** *"Write a poem about ravens"* (same as Test 1)
+**Config:** `web_search_enabled: false`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Do agents use `[COMPLETE]` to end early once the poem is done?
+- Compare rounds used vs. Test 1's 5 rounds
+- Compare total tokens vs. Test 1's 15,827
+- Does the poem quality differ with the new system prompt sections?
+
+### Test 14 — Baseline: Debate Task
+**Goal:** *"Discuss whether fine-tuning a small model is always better than prompting a large model"* (same as Test 5)
+**Config:** `web_search_enabled: false`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Test 5 had unanimous consensus by round 1 and no debate. Does anything change?
+- Does `[COMPLETE]` prevent the post-decision elaboration loop (Test 5 ran 7 full rounds)?
+- This is the hardest test for convergence — if structured memory alone doesn't help here, that's expected (the hypothesis is that web search creates information asymmetry)
+
+### Test 15 — Baseline: Design Task
+**Goal:** *"Design a minimal Python CLI habit tracker with streak tracking"* (same as Test 3)
+**Config:** `web_search_enabled: false`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Test 3 had Flash silenced after round 1 (NoneType bug, now fixed) and an action hallucination loop. Are both resolved?
+- Does `[COMPLETE]` end the session once the design spec is locked?
+- Compare design completeness: Test 3 produced 5 decisions but got stuck on execution promises
+
+---
+
+## Tier 2: Structured Memory (Tests 16-18)
+
+Multi-session sequences that test whether structured memory (personal reflections + shared decisions) produces genuine session-over-session improvement. Web search OFF to isolate memory effects.
+
+### Test 16 — Memory Session 1 of 2: Naming Task
+**Goal:** *"Brainstorm names and taglines for a tool that helps ML researchers track experiments"* (same as Tests 6/7 and 11/12)
+**Config:** `web_search_enabled: false`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Direct comparison to Test 11 (Phase 1 Session 1 with same goal)
+- Does `[COMPLETE]` cut the post-decision loop that consumed 30% of Test 11?
+- Quality of structured memory files after shutdown: do `my_contributions` fields differ meaningfully between agents?
+- Are `shared.json` decisions captured correctly via 3-pass consensus extraction?
+
+### Test 17 — Memory Session 2 of 2: Same Goal
+**Goal:** Same as Test 16
+**Config:** Same as Test 16
+**What to watch:**
+- **The key comparison:** Test 12 (Phase 1) confirmed name in 2 rounds with flat memory. Does structured memory match or beat this?
+- Do agents reference both shared decisions AND personal reflections?
+- Do `open_questions` from Test 16 get picked up as discussion seeds?
+- Does the session cover new ground beyond what Test 16 decided?
+- Compare `my_contributions` across agents — are they diverging? (addresses convergence ceiling)
+
+### Test 18 — Memory Session 3: New Goal, Same Context
+**Goal:** *"Design the onboarding experience for the experiment tracking tool we named in our previous sessions"*
+**Config:** `web_search_enabled: false`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Can agents build on prior decisions WITHOUT re-debating the name/tagline?
+- This tests whether `memory_history_window: 3` correctly renders past sessions
+- First test of cross-goal memory continuity (all prior tests reused the same goal)
+- Quality of design output — does having prior context produce a richer starting point?
+
+---
+
+## Tier 3: Web Search + Full Feature Stack (Tests 19-22)
+
+All features enabled. Tests vary in complexity to measure how task difficulty affects web search usage.
+
+### Test 19 — Simple Topic with Web Search
+**Goal:** *"Discuss the best Python web framework for a small team building a REST API in 2026"*
+**Config:** `web_search_enabled: true`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Do any agents call `web_search`? For a familiar topic, they may not feel the need
+- If they do search: what queries do they use? Do the results influence their reasoning?
+- Compare agent positions: do different search results create information asymmetry?
+- Baseline for web search frequency on a "soft" topic
+
+### Test 20 — Specific/Technical Topic with Web Search
+**Goal:** *"Compare the performance and cost tradeoffs of serving Llama 3.3 70B vs Mixtral 8x22B for a production chatbot application"*
+**Config:** `web_search_enabled: true`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- This topic requires current benchmarks and pricing data that models may not have from training. Agents should be more likely to search
+- Do agents search for different things? (e.g., one looks up benchmarks, another looks up pricing)
+- Does `read_url` get used as a follow-up to `web_search`?
+- Quality of the comparison: is it grounded in specific numbers from search results, or generic?
+- Compare search frequency to Test 19 — does topic specificity increase tool use?
+
+### Test 21 — Cutting-Edge Topic with Web Search
+**Goal:** *"Evaluate whether Google's latest Gemini model or Anthropic's latest Claude model is better suited for agentic coding tasks, based on recent benchmarks and developer feedback"*
+**Config:** `web_search_enabled: true`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- This topic is maximally current — models' training data is unlikely to have the latest benchmarks
+- **Potential bias test:** agents are running ON these models. Do they show bias toward their own provider?
+- Highest expected search frequency — measure and compare to Tests 19-20
+- Does information from searches create genuine disagreement between agents?
+- This is the strongest test of the Phase 2a hypothesis: does web search break the convergence pattern?
+
+### Test 22 — Multi-Session with Web Search (Session 2)
+**Goal:** Same as Test 20 (or whichever Tier 3 test produced the most interesting results)
+**Config:** `web_search_enabled: true`, `user_input_enabled: false`, `max_turns: 10`
+**What to watch:**
+- Do personal memory reflections from Session 1 reference search results?
+- Do agents search for DIFFERENT things in Session 2 (building on what they already know)?
+- Does the combination of structured memory + web search produce the most differentiated agent behavior across the full test suite?
+
+---
+
+## Analysis Framework
+
+After all tests are complete, produce a comparison table:
+
+| Test | Goal Type | Web Search | Rounds Used | Early Exit? | Looping Rounds | Tokens | Searches | Disagreements |
+|------|-----------|-----------|-------------|-------------|----------------|--------|----------|---------------|
+| 13   | Creative  | Off       |             |             |                |        | —        |               |
+| 14   | Debate    | Off       |             |             |                |        | —        |               |
+| ...  | ...       | ...       |             |             |                |        |          |               |
+
+### Hypothesis Validation Criteria
+
+1. **Structured stopping works** if: Tests 13-15 end earlier than their Phase 1 counterparts via `[COMPLETE]` consensus
+2. **Structured memory works** if: Test 17 confirms prior decisions faster than Test 12 did, AND Test 18 builds forward without re-debating
+3. **Web search creates information asymmetry** if: Tests 20-21 show agents citing different sources and/or reaching different initial positions
+4. **Task complexity affects search frequency** if: search invocations increase monotonically from Test 19 → 20 → 21
+5. **The convergence ceiling is partially addressed** if: any test with web search enabled shows genuine disagreement sustained for 2+ rounds
+
+---
+
+*Testing begins below. Each test entry follows the same format as Phase 1.*

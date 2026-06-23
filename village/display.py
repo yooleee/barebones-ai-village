@@ -312,6 +312,69 @@ def _per_agent_cost(
     return (input_tokens / 1_000_000) * in_price + (output_tokens / 1_000_000) * out_price
 
 
+def show_completion_vote(display_name: str, color: str) -> None:
+    """
+    Print a notice when an agent votes [COMPLETE] for this round.
+
+    Args:
+        display_name: Agent's human-readable name (e.g., "Haiku").
+        color: rich color string for consistent visual identity.
+
+    Returns:
+        None. Prints to terminal.
+
+    Why:
+        Making votes visible lets the user see consensus building in real time.
+        Without this, the session would just end abruptly with no indication of
+        why each agent thought the goal was achieved.
+    """
+    _console.print(
+        f"  [{color}]>> {display_name} votes [COMPLETE][/{color}]"
+    )
+
+
+def show_goal_complete() -> None:
+    """
+    Print a notice when all agents have voted [COMPLETE] and the session ends.
+
+    Args:
+        None.
+
+    Returns:
+        None. Prints to terminal.
+
+    Why:
+        A clear visual marker distinguishes a consensus-driven session end from
+        a turn-limit end, so the user knows the agents genuinely converged.
+    """
+    _console.print()
+    _console.rule("[bold green]Goal Complete — All agents voted [COMPLETE][/bold green]")
+    _console.print()
+
+
+def show_tool_use(display_name: str, color: str, tool_name: str, query: str) -> None:
+    """
+    Print a notice when an agent invokes a tool (web_search or read_url).
+
+    Args:
+        display_name: Agent's human-readable name (e.g., "Haiku").
+        color: rich color string for consistent visual identity.
+        tool_name: Name of the tool being called (e.g., "web_search").
+        query: The argument passed to the tool (search query or URL).
+
+    Returns:
+        None. Prints to terminal.
+
+    Why:
+        Making tool use visible lets the user see agents actively seeking external
+        information. Without this, tool calls would be invisible — the user would
+        only see the final response with no indication of how the agent got there.
+    """
+    _console.print(
+        f"  [{color}]>> {display_name} calls {tool_name}: \"{query}\"[/{color}]"
+    )
+
+
 def show_error(message: str) -> None:
     """
     Print an error message in red to the terminal.

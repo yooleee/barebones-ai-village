@@ -12,6 +12,9 @@ cost_controls:
   per_agent_token_cap: 20000        # Max total tokens per agent per session
   thinking_enabled: true            # Set false to skip [THINKING] block and save ~30% tokens
   user_input_enabled: false          # Set false to run fully autonomous sessions without user prompts
+  memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section
+  web_search_enabled: false          # Set true to give agents web_search and read_url tools (requires TAVILY_API_KEY)
+  log_phase: "phase_2a"             # Subdirectory under logs/ for this phase's session logs
 
 # Per-million-token prices (USD). Used for cost estimates at session end.
 # Update these if provider pricing changes — they are NOT fetched live.

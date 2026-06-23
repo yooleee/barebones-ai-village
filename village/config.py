@@ -62,6 +62,9 @@ class CostControls:
     per_agent_token_cap: int
     thinking_enabled: bool
     user_input_enabled: bool
+    memory_history_window: int = 3
+    web_search_enabled: bool = False
+    log_phase: str = "default"
 
 
 @dataclass
@@ -146,6 +149,12 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
         per_agent_token_cap=int(cc_raw["per_agent_token_cap"]),
         thinking_enabled=bool(cc_raw["thinking_enabled"]),
         user_input_enabled=bool(cc_raw["user_input_enabled"]),
+        # memory_history_window defaults to 3 if not specified in config.yaml
+        memory_history_window=int(cc_raw.get("memory_history_window", 3)),
+        # web_search_enabled defaults to False — feature is invisible when off
+        web_search_enabled=bool(cc_raw.get("web_search_enabled", False)),
+        # log_phase determines the subdirectory under logs/ for session JSONL files
+        log_phase=str(cc_raw.get("log_phase", "default")),
     )
 
     # Build Pricing

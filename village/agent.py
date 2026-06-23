@@ -87,6 +87,29 @@ def _parse_thinking_and_message(raw_text: str) -> tuple[str | None, str]:
         return None, raw_text.strip()
 
 
+def _parse_complete_vote(message: str) -> bool:
+    """
+    Check whether an agent's message contains a [COMPLETE] vote.
+
+    Args:
+        message: The agent's post-parsed message text (the content that goes
+                 into shared history, not the raw response with [THINKING] etc.).
+
+    Returns:
+        True if the message contains the [COMPLETE] tag; False otherwise.
+
+    Why:
+        This is the detection half of the structured stopping mechanism. Agents
+        include [COMPLETE] when they believe the session goal has been achieved.
+        We use a regex with word boundaries to avoid false positives on words
+        like "completed" or "incomplete". The tag is case-insensitive so agents
+        don't need to match exact casing.
+    """
+    # \b ensures we match the exact tag, not substrings like "completed".
+    # re.IGNORECASE allows [complete], [Complete], [COMPLETE], etc.
+    return bool(re.search(r"\[COMPLETE\]", message, re.IGNORECASE))
+
+
 def _collapse_consecutive_roles(history: list[dict]) -> list[dict]:
     """
     Merge consecutive messages with the same role into a single message.
@@ -126,12 +149,77 @@ def _collapse_consecutive_roles(history: list[dict]) -> list[dict]:
     return collapsed
 
 
+def _render_structured_memory(
+    personal: dict | None,
+    shared: dict | None,
+    window: int = 3,
+) -> str:
+    """
+    Render structured memory (personal + shared) into a prompt-ready string.
+
+    Args:
+        personal: Agent's personal memory dict with "reflections" list, or None.
+        shared: Shared consensus memory dict with "decisions" list, or None.
+        window: Maximum number of past sessions to include. Older sessions are
+                trimmed to keep prompt size bounded.
+
+    Returns:
+        A formatted string containing the shared decisions section and personal
+        memory section, ready to embed in the system prompt.
+
+    Why:
+        Structured memory needs to be rendered into human-readable text for the
+        system prompt. Shared decisions are framed as "settled — do not re-debate"
+        to prevent the re-litigation problem from Phase 1. Personal memory includes
+        the agent's own contributions and open questions to reinforce identity
+        differentiation across sessions.
+    """
+    sections = []
+
+    # --- Shared decisions ---
+    if shared and shared.get("decisions"):
+        # Take the most recent `window` decision entries
+        recent_decisions = shared["decisions"][-window:]
+        lines = ["SHARED PROJECT MEMORY (consensus decisions — final, do not re-debate):"]
+        for entry in recent_decisions:
+            session_label = entry.get("session", "?")
+            goal_label = entry.get("goal", "Unknown goal")
+            lines.append(f"[Session {session_label} — {goal_label}]")
+            for item in entry.get("items", []):
+                lines.append(f"  • {item}")
+        sections.append("\n".join(lines))
+
+    # --- Personal reflections ---
+    if personal and personal.get("reflections"):
+        # Take the most recent `window` reflection entries
+        recent_reflections = personal["reflections"][-window:]
+        lines = ["YOUR PERSONAL MEMORY:"]
+        for entry in recent_reflections:
+            session_label = entry.get("session", "?")
+            goal_label = entry.get("goal", "Unknown goal")
+            lines.append(f"[Session {session_label} — {goal_label}]")
+            lines.append(f"  Summary: {entry.get('summary', 'N/A')}")
+            lines.append(f"  Your contributions: {entry.get('my_contributions', 'N/A')}")
+            open_qs = entry.get("open_questions", [])
+            if open_qs:
+                lines.append(f"  Open questions: {', '.join(open_qs)}")
+        sections.append("\n".join(lines))
+
+    if not sections:
+        return "No prior sessions."
+
+    return "\n\n".join(sections)
+
+
 def _build_system_prompt(
     persona: str,
     goal: str,
-    memory: str | None,
-    thinking_enabled: bool,
+    personal_memory: dict | None = None,
+    shared_memory: dict | None = None,
+    thinking_enabled: bool = True,
     user_input_enabled: bool = True,
+    memory_history_window: int = 3,
+    web_search_enabled: bool = False,
 ) -> str:
     """
     Assemble the per-turn system prompt from its components.
@@ -139,11 +227,13 @@ def _build_system_prompt(
     Args:
         persona: Agent personality text from config.yaml.
         goal: Current user-set goal string.
-        memory: Prior session summary, or None if this is the first session.
+        personal_memory: Agent's structured personal memory dict, or None.
+        shared_memory: Shared consensus memory dict, or None.
         thinking_enabled: Whether to include the [THINKING]/[MESSAGE] format instruction.
         user_input_enabled: Whether the user can send messages this session. When
                             False, the prompt tells agents no user is present so they
                             stop addressing or waiting for one.
+        memory_history_window: Max past sessions to render in memory section.
 
     Returns:
         A single string to pass as the system prompt for this turn.
@@ -151,29 +241,18 @@ def _build_system_prompt(
     Why:
         Keeping system prompt assembly in one place (rather than duplicating it
         across three subclasses) is DRY. The structure follows:
-        PERSONA → GOAL → MEMORY → USER ROLE → FORMAT.
+        PERSONA → GOAL → MEMORY → USER ROLE → COMPLETION → FORMAT.
 
         FORMAT is always the last section because the output-format instruction
         ([THINKING]/[MESSAGE]) needs maximum recency effect — especially for
         Gemini Flash, which produced degenerate short responses when FORMAT was
         not the final instruction. USER ROLE is placed immediately before FORMAT
         so it is still prominent but does not displace the format instruction.
-
-        Memory framing was changed from passive context ("here's what you remember")
-        to an actionable instruction ("treat these as settled decisions") after
-        testing showed agents re-debated locked conclusions from prior sessions.
     """
-    # Memory framing: "settled decisions" rather than passive context.
-    # Prior version said "YOUR MEMORY FROM PRIOR SESSIONS:" which agents treated
-    # as background information to re-evaluate. The new framing explicitly tells
-    # them to build forward, not re-litigate.
-    if memory:
-        memory_section = (
-            f"PRIOR SESSION MEMORY (treat decisions below as settled — "
-            f"build forward, do not re-debate):\n{memory}"
-        )
-    else:
-        memory_section = "No prior sessions."
+    # Render structured memory into a prompt-ready string
+    memory_section = _render_structured_memory(
+        personal_memory, shared_memory, window=memory_history_window
+    )
 
     # USER ROLE: conditional on whether the user can actually send messages.
     # When user_input_enabled=False, we tell agents flatly that no user is present.
@@ -195,12 +274,27 @@ def _build_system_prompt(
             "All decisions must be made among the agents."
         )
 
-    # USER ROLE is placed before FORMAT so that FORMAT remains the very last
-    # instruction in the prompt. Testing showed that when user_role_line came
-    # AFTER FORMAT, Gemini Flash lost track of the [THINKING]/[MESSAGE] output
-    # structure and produced degenerate short responses. Keeping FORMAT last
-    # gives the output-format instruction maximum recency effect across all
-    # three providers.
+    # Web search instruction: only included when the feature is enabled
+    web_search_instruction = ""
+    if web_search_enabled:
+        web_search_instruction = (
+            "\n\nYou have access to web_search and read_url tools. Use web_search when "
+            "the discussion would benefit from current information or evidence you "
+            "don't have from memory. Use read_url to get the full content of a page "
+            "from search results. Use these tools sparingly — only when you genuinely "
+            "need external information to contribute meaningfully."
+        )
+
+    # COMPLETION instruction: tells agents how to signal they believe the
+    # session goal is fully achieved. Placed before FORMAT so FORMAT remains
+    # the very last instruction (recency effect for output structure).
+    completion_instruction = (
+        "\n\nCOMPLETION: If you believe the group has fully achieved the session goal — "
+        "all key decisions made, nothing substantive left to resolve — "
+        "include [COMPLETE] at the end of your message. "
+        "All agents must include [COMPLETE] in the same round for the session to end early."
+    )
+
     if thinking_enabled:
         format_instruction = (
             "\n\nFORMAT: Start your response with [THINKING] followed by 2-3 sentences "
@@ -215,6 +309,8 @@ def _build_system_prompt(
         f"CURRENT GOAL:\n{goal}\n\n"
         f"{memory_section}\n\n"
         f"{user_role_line}"
+        f"{web_search_instruction}"
+        f"{completion_instruction}"
         f"{format_instruction}"
     )
 
@@ -233,10 +329,17 @@ class Agent(ABC):
         when the method is first called, not at class definition time.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
+    def __init__(
+        self,
+        config: AgentConfig,
+        thinking_enabled: bool,
+        user_input_enabled: bool = True,
+        web_search_enabled: bool = False,
+    ) -> None:
         self.config = config
         self.thinking_enabled = thinking_enabled
         self.user_input_enabled = user_input_enabled
+        self.web_search_enabled = web_search_enabled
         # Expose frequently accessed fields directly to avoid config.config.name chains
         self.name = config.name
         self.display_name = config.display_name
@@ -248,7 +351,8 @@ class Agent(ABC):
         self,
         history: list[dict],
         goal: str,
-        memory: str | None,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
     ) -> AgentResponse:
         """
         Generate a response given the current conversation history and context.
@@ -257,20 +361,27 @@ class Agent(ABC):
             history: List of {"role": str, "content": str} dicts representing
                      the shared group chat so far.
             goal: Current user-set goal string.
-            memory: Prior session summary for this agent, or None.
+            personal_memory: Agent's structured personal memory dict, or None.
+            shared_memory: Shared consensus memory dict, or None.
 
         Returns:
             AgentResponse with thinking, message, token counts, and model ID.
         """
         ...
 
-    def build_system_prompt(self, goal: str, memory: str | None) -> str:
+    def build_system_prompt(
+        self,
+        goal: str,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
+    ) -> str:
         """
         Convenience wrapper — builds the system prompt using this agent's persona.
 
         Args:
             goal: Current session goal.
-            memory: Prior session summary or None.
+            personal_memory: Agent's structured personal memory dict, or None.
+            shared_memory: Shared consensus memory dict, or None.
 
         Returns:
             Assembled system prompt string.
@@ -281,9 +392,11 @@ class Agent(ABC):
         return _build_system_prompt(
             persona=self.config.persona,
             goal=goal,
-            memory=memory,
+            personal_memory=personal_memory,
+            shared_memory=shared_memory,
             thinking_enabled=self.thinking_enabled,
             user_input_enabled=self.user_input_enabled,
+            web_search_enabled=self.web_search_enabled,
         )
 
 
@@ -301,8 +414,14 @@ class ClaudeAgent(Agent):
         subclass handles that SDK-specific detail so ChatRoom doesn't have to.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled)
+    def __init__(
+        self,
+        config: AgentConfig,
+        thinking_enabled: bool,
+        user_input_enabled: bool = True,
+        web_search_enabled: bool = False,
+    ) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
         # anthropic.Anthropic() reads ANTHROPIC_API_KEY from the environment automatically
         self._client = anthropic.Anthropic()
 
@@ -310,15 +429,21 @@ class ClaudeAgent(Agent):
         self,
         history: list[dict],
         goal: str,
-        memory: str | None,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
     ) -> AgentResponse:
         """
         Call the Anthropic Messages API and return a standardized AgentResponse.
 
+        Supports single-step tool use: if web_search_enabled is True and the
+        model returns a tool_use block, we execute the tool and make a second
+        API call with the result.
+
         Args:
             history: Shared group chat history as list of role/content dicts.
             goal: Current session goal.
-            memory: Prior session summary or None.
+            personal_memory: Agent's structured personal memory dict, or None.
+            shared_memory: Shared consensus memory dict, or None.
 
         Returns:
             AgentResponse parsed from the Anthropic API response.
@@ -328,20 +453,78 @@ class ClaudeAgent(Agent):
             API will reject the request. 1024 is generous for a ≤150-word message
             plus a thinking block, while staying well inside the token budget.
         """
-        system_prompt = self.build_system_prompt(goal, memory)
+        from village.tools import ANTHROPIC_TOOLS, _execute_tool
 
-        response = self._client.messages.create(
-            model=self.model,
-            max_tokens=1024,
-            system=system_prompt,    # Anthropic takes system as a separate param, not in messages
-            messages=history,
-        )
+        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
 
-        raw_text = response.content[0].text  # content is a list; first block is the text
+        # Only pass tools when feature is enabled — invisible otherwise
+        api_kwargs: dict = {
+            "model": self.model,
+            "max_tokens": 1024,
+            "system": system_prompt,
+            "messages": history,
+        }
+        if self.web_search_enabled:
+            api_kwargs["tools"] = ANTHROPIC_TOOLS
 
-        # Anthropic response.usage has input_tokens and output_tokens
+        response = self._client.messages.create(**api_kwargs)
+
+        # Track cumulative tokens across potential tool-use round trips
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
+
+        # --- Single-step tool-use loop ---
+        # Anthropic signals tool use via stop_reason="tool_use" and a tool_use
+        # content block. We execute the tool and make one follow-up call.
+        if response.stop_reason == "tool_use":
+            # Find the tool_use block in the response content
+            tool_block = next(
+                (b for b in response.content if b.type == "tool_use"), None
+            )
+            if tool_block:
+                from village.display import show_tool_use
+                # Display the tool call so the user can see what the agent is doing
+                tool_query = tool_block.input.get("query") or tool_block.input.get("url", "")
+                show_tool_use(self.display_name, self.color, tool_block.name, tool_query)
+                tool_result = _execute_tool(tool_block.name, tool_block.input)
+
+                # Build the follow-up messages:
+                # 1. The assistant's response (including the tool_use block)
+                # 2. The tool result as a user message
+                followup_messages = list(history) + [
+                    {"role": "assistant", "content": response.content},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": tool_block.id,
+                                "content": tool_result,
+                            }
+                        ],
+                    },
+                ]
+
+                # Second API call — MUST include tools param because the
+                # history now contains tool_use blocks. Anthropic rejects
+                # the request if tools definition is missing when tool_use
+                # blocks are present in the conversation.
+                response2 = self._client.messages.create(
+                    model=self.model,
+                    max_tokens=1024,
+                    system=system_prompt,
+                    messages=followup_messages,
+                    tools=ANTHROPIC_TOOLS,
+                )
+
+                input_tokens += response2.usage.input_tokens
+                output_tokens += response2.usage.output_tokens
+                response = response2
+
+        # Extract text from the final response
+        raw_text = next(
+            (b.text for b in response.content if hasattr(b, "text")), ""
+        )
 
         thinking, message = _parse_thinking_and_message(raw_text)
         return AgentResponse(
@@ -363,8 +546,14 @@ class OpenAIAgent(Agent):
         list before each call so the API sees the correct message structure.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled)
+    def __init__(
+        self,
+        config: AgentConfig,
+        thinking_enabled: bool,
+        user_input_enabled: bool = True,
+        web_search_enabled: bool = False,
+    ) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
         # openai.OpenAI() reads OPENAI_API_KEY from the environment automatically
         self._client = openai.OpenAI()
 
@@ -372,15 +561,21 @@ class OpenAIAgent(Agent):
         self,
         history: list[dict],
         goal: str,
-        memory: str | None,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
     ) -> AgentResponse:
         """
         Call the OpenAI Chat Completions API and return a standardized AgentResponse.
 
+        Supports single-step tool use: if web_search_enabled is True and the
+        model returns a tool_calls response, we execute the tool and make a
+        second API call with the result.
+
         Args:
             history: Shared group chat history as list of role/content dicts.
             goal: Current session goal.
-            memory: Prior session summary or None.
+            personal_memory: Agent's structured personal memory dict, or None.
+            shared_memory: Shared consensus memory dict, or None.
 
         Returns:
             AgentResponse parsed from the OpenAI API response.
@@ -391,22 +586,61 @@ class OpenAIAgent(Agent):
             the history clean (it would look odd to other agents to see a system
             message mid-conversation).
         """
-        system_prompt = self.build_system_prompt(goal, memory)
+        import json as _json
+        from village.tools import OPENAI_TOOLS, _execute_tool
+
+        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
 
         # Prepend system message; don't mutate the original history list
         messages = [{"role": "system", "content": system_prompt}] + history
 
-        response = self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            max_tokens=1024,
-        )
+        api_kwargs: dict = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": 1024,
+        }
+        if self.web_search_enabled:
+            api_kwargs["tools"] = OPENAI_TOOLS
 
-        raw_text = response.choices[0].message.content  # first (and only) completion choice
+        response = self._client.chat.completions.create(**api_kwargs)
 
-        # OpenAI response.usage has prompt_tokens (input) and completion_tokens (output)
         input_tokens = response.usage.prompt_tokens
         output_tokens = response.usage.completion_tokens
+
+        # --- Single-step tool-use loop ---
+        # OpenAI signals tool use via finish_reason="tool_calls" and a
+        # tool_calls list on the message object.
+        choice = response.choices[0]
+        if choice.finish_reason == "tool_calls" and choice.message.tool_calls:
+            tool_call = choice.message.tool_calls[0]  # single-step: first call only
+            tool_args = _json.loads(tool_call.function.arguments)
+            from village.display import show_tool_use
+            tool_query = tool_args.get("query") or tool_args.get("url", "")
+            show_tool_use(self.display_name, self.color, tool_call.function.name, tool_query)
+            tool_result = _execute_tool(tool_call.function.name, tool_args)
+
+            # Build follow-up messages with the assistant's tool call and the result
+            followup_messages = messages + [
+                choice.message,  # assistant message with tool_calls
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": tool_result,
+                },
+            ]
+
+            response2 = self._client.chat.completions.create(
+                model=self.model,
+                messages=followup_messages,
+                max_tokens=1024,
+                tools=OPENAI_TOOLS,
+            )
+
+            input_tokens += response2.usage.prompt_tokens
+            output_tokens += response2.usage.completion_tokens
+            choice = response2.choices[0]
+
+        raw_text = choice.message.content or ""
 
         thinking, message = _parse_thinking_and_message(raw_text)
         return AgentResponse(
@@ -479,17 +713,23 @@ def _build_gemini_diagnostic(response, contents_sent: list) -> str:
 
 class GeminiAgent(Agent):
     """
-    Agent adapter for Google's Gemini models (gemini-1.5-flash).
+    Agent adapter for Google's Gemini models (gemini-2.5-flash).
 
     Why:
-        The google-generativeai SDK has a different API shape: you configure
+        The google-genai SDK has a different API shape: you configure
         the model object with a system instruction at construction time, then
         call generate_content() with a list of Content objects. This subclass
         handles that translation.
     """
 
-    def __init__(self, config: AgentConfig, thinking_enabled: bool, user_input_enabled: bool = True) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled)
+    def __init__(
+        self,
+        config: AgentConfig,
+        thinking_enabled: bool,
+        user_input_enabled: bool = True,
+        web_search_enabled: bool = False,
+    ) -> None:
+        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
         # google-genai SDK uses a Client object (unlike the old genai.configure() global).
         # The Client reads GOOGLE_API_KEY from the environment automatically.
         self._client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
@@ -498,15 +738,22 @@ class GeminiAgent(Agent):
         self,
         history: list[dict],
         goal: str,
-        memory: str | None,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
     ) -> AgentResponse:
         """
         Call the Google Generative AI API and return a standardized AgentResponse.
 
+        Supports single-step tool use via Gemini's function calling API.
+        Tool-use extension messages bypass _collapse_consecutive_roles() because
+        they already follow strict alternation (model function_call → user
+        function_response).
+
         Args:
             history: Shared group chat history as list of role/content dicts.
             goal: Current session goal.
-            memory: Prior session summary or None.
+            personal_memory: Agent's structured personal memory dict, or None.
+            shared_memory: Shared consensus memory dict, or None.
 
         Returns:
             AgentResponse parsed from the Gemini API response.
@@ -517,7 +764,9 @@ class GeminiAgent(Agent):
             the system instruction. Gemini uses "user"/"model" roles instead of
             "user"/"assistant" — we translate those here.
         """
-        system_prompt = self.build_system_prompt(goal, memory)
+        from village.tools import _execute_tool
+
+        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
 
         # Gemini enforces strict role alternation (user/model must alternate).
         # Our shared history has 3 consecutive "assistant" messages per round
@@ -533,34 +782,116 @@ class GeminiAgent(Agent):
                 genai_types.Content(role=role, parts=[genai_types.Part(text=msg["content"])])
             )
 
+        # Build Gemini tool declarations when web search is enabled
+        gemini_tools = None
+        if self.web_search_enabled:
+            gemini_tools = [
+                genai_types.Tool(function_declarations=[
+                    genai_types.FunctionDeclaration(
+                        name="web_search",
+                        description=(
+                            "Search the web for current information. Use when the "
+                            "discussion would benefit from up-to-date facts or evidence."
+                        ),
+                        parameters=genai_types.Schema(
+                            type="OBJECT",
+                            properties={
+                                "query": genai_types.Schema(
+                                    type="STRING",
+                                    description="The search query to look up.",
+                                ),
+                            },
+                            required=["query"],
+                        ),
+                    ),
+                    genai_types.FunctionDeclaration(
+                        name="read_url",
+                        description=(
+                            "Read the full content of a web page as clean Markdown."
+                        ),
+                        parameters=genai_types.Schema(
+                            type="OBJECT",
+                            properties={
+                                "url": genai_types.Schema(
+                                    type="STRING",
+                                    description="The full URL to read.",
+                                ),
+                            },
+                            required=["url"],
+                        ),
+                    ),
+                ])
+            ]
+
         # The system instruction is passed via GenerateContentConfig, not as a message.
-        # This mirrors Anthropic's approach (separate system param) vs OpenAI's (first message).
+        config_kwargs: dict = {
+            "system_instruction": system_prompt,
+            "max_output_tokens": 1024,
+        }
+        if gemini_tools:
+            config_kwargs["tools"] = gemini_tools
+
         response = self._client.models.generate_content(
             model=self.model,
             contents=gemini_contents,
-            config=genai_types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                max_output_tokens=1024,
-            ),
+            config=genai_types.GenerateContentConfig(**config_kwargs),
         )
+
+        # Track cumulative tokens
+        input_tokens = response.usage_metadata.prompt_token_count or 0
+        output_tokens = response.usage_metadata.candidates_token_count or 0
+
+        # --- Single-step tool-use loop ---
+        # Check if the response contains a function_call part
+        has_function_call = False
+        function_call_part = None
+        if response.candidates and response.candidates[0].content:
+            for part in response.candidates[0].content.parts:
+                if hasattr(part, "function_call") and part.function_call:
+                    has_function_call = True
+                    function_call_part = part.function_call
+                    break
+
+        if has_function_call and function_call_part:
+            tool_name = function_call_part.name
+            tool_args = dict(function_call_part.args) if function_call_part.args else {}
+            from village.display import show_tool_use
+            tool_query = tool_args.get("query") or tool_args.get("url", "")
+            show_tool_use(self.display_name, self.color, tool_name, tool_query)
+            tool_result = _execute_tool(tool_name, tool_args)
+
+            # Append the model's function call and the function response to contents.
+            # These bypass _collapse_consecutive_roles because they already follow
+            # strict model/user alternation.
+            gemini_contents.append(response.candidates[0].content)
+            gemini_contents.append(
+                genai_types.Content(
+                    role="user",
+                    parts=[genai_types.Part.from_function_response(
+                        name=tool_name,
+                        response={"result": tool_result},
+                    )],
+                )
+            )
+
+            response2 = self._client.models.generate_content(
+                model=self.model,
+                contents=gemini_contents,
+                config=genai_types.GenerateContentConfig(**config_kwargs),
+            )
+
+            input_tokens += response2.usage_metadata.prompt_token_count or 0
+            output_tokens += response2.usage_metadata.candidates_token_count or 0
+            response = response2
 
         raw_text = response.text
 
         # response.text is None when Gemini returns an empty or blocked response.
-        # Dump the full response structure for diagnostics — this has been hard to
-        # debug because finish_reason is STOP (not SAFETY), meaning the model
-        # considers the empty response a valid completion.
         if raw_text is None:
             diag = _build_gemini_diagnostic(response, gemini_contents)
             raise ValueError(
                 f"Gemini returned no text content.\n{diag}"
             )
-
-        # Gemini usage metadata lives in response.usage_metadata.
-        # Either field can be None when Gemini returns a partial or filtered
-        # response — default to 0 so downstream arithmetic (+=) doesn't TypeError.
-        input_tokens = response.usage_metadata.prompt_token_count or 0
-        output_tokens = response.usage_metadata.candidates_token_count or 0
 
         thinking, message = _parse_thinking_and_message(raw_text)
         return AgentResponse(
@@ -572,7 +903,12 @@ class GeminiAgent(Agent):
         )
 
 
-def build_agents(config, thinking_enabled: bool, user_input_enabled: bool = True) -> list[Agent]:
+def build_agents(
+    config,
+    thinking_enabled: bool,
+    user_input_enabled: bool = True,
+    web_search_enabled: bool = False,
+) -> list[Agent]:
     """
     Construct all three provider agents from the loaded Config.
 
@@ -582,6 +918,8 @@ def build_agents(config, thinking_enabled: bool, user_input_enabled: bool = True
         user_input_enabled: Whether the user can send messages. Passed into each
                             agent's system prompt so the USER ROLE instruction
                             matches the actual session mode.
+        web_search_enabled: Whether agents can use web_search and read_url tools.
+                            When False, no tools are passed to any provider API.
 
     Returns:
         List of Agent subclass instances in round-robin order: [haiku, gpt4o_mini, gemini_flash].
@@ -592,7 +930,7 @@ def build_agents(config, thinking_enabled: bool, user_input_enabled: bool = True
     """
     agent_configs = config.agents
     return [
-        ClaudeAgent(agent_configs["haiku"], thinking_enabled, user_input_enabled),
-        OpenAIAgent(agent_configs["gpt4o_mini"], thinking_enabled, user_input_enabled),
-        GeminiAgent(agent_configs["gemini_flash"], thinking_enabled, user_input_enabled),
+        ClaudeAgent(agent_configs["haiku"], thinking_enabled, user_input_enabled, web_search_enabled),
+        OpenAIAgent(agent_configs["gpt4o_mini"], thinking_enabled, user_input_enabled, web_search_enabled),
+        GeminiAgent(agent_configs["gemini_flash"], thinking_enabled, user_input_enabled, web_search_enabled),
     ]

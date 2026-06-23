@@ -47,7 +47,8 @@ def main() -> None:
         show_error(f"Failed to load config: {e}")
         sys.exit(1)
 
-    # Load prior session memories for all agents (returns None for first-run agents)
+    # Load structured memory for all agents (personal reflections + shared decisions).
+    # Returns {"personal": {name: dict|None, ...}, "shared": dict|None}
     agent_names = list(config.agents.keys())
     memories = memory_module.load_all(agent_names)
 
@@ -55,7 +56,8 @@ def main() -> None:
     thinking_enabled = config.cost_controls.thinking_enabled
     user_input_enabled = config.cost_controls.user_input_enabled
     try:
-        agents = build_agents(config, thinking_enabled, user_input_enabled)
+        web_search_enabled = config.cost_controls.web_search_enabled
+        agents = build_agents(config, thinking_enabled, user_input_enabled, web_search_enabled)
     except Exception as e:
         show_error(f"Failed to initialize agents: {e}")
         sys.exit(1)
