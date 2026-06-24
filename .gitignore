@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 data/memory/
 logs/
+monitor_output/
 .pytest_cache/
 .claude/
 .cursorrules
