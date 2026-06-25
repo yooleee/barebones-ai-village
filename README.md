@@ -4,6 +4,14 @@ A minimal multi-agent LLM system where three AI agents — backed by different p
 
 Built as a learning project to understand multi-agent orchestration from first principles, without a framework.
 
+> **Project direction.** Beyond its origin as a learning project, AI Village is now the
+> environment for a monitoring system and a benchmark, framed in AI safety with AI
+> security as a parallel concern. The sections below describe the Phase 1 system as built.
+> For where the project is going (the monitoring spine, the five-layer architecture, and
+> the two research questions), see `ROADMAP.md`, `AIVillage_ClaudeCode_Handoff.md`, and
+> `AIVillage_Monitoring_Schema.md`. For how that direction reconciles against the current
+> code, see `RECONCILIATION.md`.
+
 ---
 
 ## Inspiration
@@ -83,10 +91,13 @@ All runtime parameters are in `config.yaml`:
 
 ```yaml
 cost_controls:
-  max_turns_per_session: 10
+  max_turns_per_session: 10      # actually counts full rounds (each = 3 agent turns + 1 user turn)
   per_agent_token_cap: 20000
   thinking_enabled: true         # set false to save ~30% tokens
   user_input_enabled: false      # set true for interactive mode
+  memory_history_window: 3       # max past sessions rendered into the system prompt
+  web_search_enabled: false      # set true to give agents web_search + read_url (needs TAVILY_API_KEY)
+  log_phase: "phase_2a"          # subdirectory under logs/ for this phase's session logs
 ```
 
 Agent personas, model names, and per-million-token prices are also in `config.yaml` — no code changes needed to experiment with them.
@@ -106,7 +117,11 @@ barebones-ai-village/
 │   ├── memory.py            # Per-agent session summaries
 │   ├── display.py           # All terminal output (rich)
 │   └── config.py            # Config dataclasses
-├── tests/                   # 40 unit tests (mocked API calls)
+├── tests/                   # 90 unit tests (mocked API calls)
 ├── logs/                    # Auto-created; JSONL session transcripts
 └── data/memory/             # Auto-created; per-agent memory JSONs
 ```
+
+## Strategic assessment
+
+A point-in-time, external state-of-play and positioning review of this project lives in the idea incubator at `~/Developer/incubator/assessments/barebones-ai-village.md`. It is a dated snapshot for direction and differentiation context, not a living project doc. Consult it when reconsidering scope or positioning, not for routine work.
