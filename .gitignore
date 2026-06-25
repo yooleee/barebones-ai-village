@@ -5,6 +5,8 @@ __pycache__/
 data/memory/
 logs/
 monitor_output/
+.venv/
+.aivillage-venv/
 .pytest_cache/
 .claude/
 .cursorrules
