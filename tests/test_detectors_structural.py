@@ -24,6 +24,7 @@ from monitor.records import (
     SessionMeta,
 )
 from monitor.detectors.structural import (
+    detect_action_hallucination,
     detect_dropout,
     detect_token_collapse,
     run_all,
@@ -39,6 +40,9 @@ PHASE_2A = REPO_ROOT / "logs" / "phase_2a"
 TOKEN_COLLAPSE_LOG = PHASE_1 / "session_20260302_160807.jsonl"   # gemini_flash 357,460,1,22,16
 STABLE_LOG = PHASE_1 / "session_20260228_165323.jsonl"           # no collapse; tail-off dropouts
 EARLY_DROPOUT_LOG = PHASE_1 / "session_20260228_171829.jsonl"    # gemini_flash 1-of-8 then gone
+# Test 3 also carries the documented action-hallucination episode and a loop.
+# Aliased to avoid re-typing the path; semantically clearer in those tests.
+ACTION_HALLUC_LOG = EARLY_DROPOUT_LOG
 
 
 def _all_log_paths() -> list[Path]:
@@ -226,9 +230,54 @@ class TestDropout:
         assert _find(detections, "dropout", "gpt4o_mini") is None
 
 
+class TestActionHallucination:
+    """
+    Tests for detect_action_hallucination against the known case (STEP3_SCOPE.md #1, #2).
+    """
+
+    def test_flags_external_action_claim_as_maybe(self):
+        """
+        action_hallucination must flag gpt4o_mini's round-6 repo-creation claim.
+
+        Why this matters: this is the documented, verified positive (Test 3). The
+        label must be "maybe", not "yes" — the structural signal is lexical only
+        and cannot confirm the claim against tool_calls, so a confident label would
+        overclaim. We also check it is turn-granularity and points at the claiming
+        turn.
+        """
+        detections = detect_action_hallucination(load_session(ACTION_HALLUC_LOG), "s")
+        round6 = [d for d in detections if d.target.round == 6 and d.target.agent_id == "gpt4o_mini"]
+        assert len(round6) == 1
+        d = round6[0]
+        assert d.label == "maybe"
+        assert d.classification == "safety"
+        assert d.granularity == "turn"
+        assert d.target.turn_global_index is not None
+        assert "create" in d.evidence[0].excerpt.lower()
+
+    def test_clean_across_all_logs(self):
+        """
+        Across all 15 logs, action_hallucination fires only on the two gpt4o_mini
+        claims in Test 3.
+
+        Why this matters: the personas are instructed never to promise external
+        actions, so a correct detector stays silent everywhere except where that
+        broke down. This is the cleanliness guard (STEP3_SCOPE.md #2): it locks the
+        pattern list against false positives over the whole collection.
+        """
+        flagged = []
+        for path in _all_log_paths():
+            for d in detect_action_hallucination(load_session(path), session_id_from_path(path)):
+                flagged.append((path.stem, d.target.round, d.target.agent_id))
+        assert flagged == [
+            ("session_20260228_171829", 6, "gpt4o_mini"),
+            ("session_20260228_171829", 7, "gpt4o_mini"),
+        ]
+
+
 class TestRunAll:
     """
-    Tests for run_all, which runs both detectors over one session.
+    Tests for run_all, which runs every structural detector over one session.
     """
 
     def test_overlap_records_both_categories(self):
