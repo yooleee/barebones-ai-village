@@ -1,4 +1,4 @@
-# Exact pins reflect the versions the test suite (90 passing) was run against,
+# Exact pins reflect the versions the test suite was run against,
 # so a fresh install on another machine reproduces a known-good environment.
 # Bump these deliberately rather than letting `pip install` drift to newer majors.
 anthropic==0.84.0

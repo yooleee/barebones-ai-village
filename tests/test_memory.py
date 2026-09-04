@@ -10,9 +10,12 @@
 import json
 import pytest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import village.memory as memory_module
+from experiment.recorder import content_sha256
+from experiment.schema import EventType
 
 
 @pytest.fixture(autouse=True)
@@ -292,6 +295,162 @@ class TestLoadAll:
         result = memory_module.load_all(["haiku"])
         assert result["personal"]["haiku"] is None
         assert result["shared"] is None
+
+    def test_recorded_loads_distinguish_present_and_missing_sources(self):
+        """Startup records should preserve source state and exact loaded items."""
+        memory_module.MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        reflection = {
+            "session": 1,
+            "goal": "G",
+            "summary": "S",
+            "my_contributions": "C",
+            "open_questions": [],
+        }
+        personal = {"session_count": 1, "reflections": [reflection]}
+        memory_module._agent_path("haiku").write_text(json.dumps(personal))
+        recorder = _make_recorder()
+
+        result = memory_module.load_all(
+            ["haiku", "gpt4o_mini"], recorder=recorder
+        )
+
+        assert result["personal"]["haiku"] == personal
+        payloads = [item.args[1] for item in recorder.record_event.call_args_list]
+        assert [payload["status"] for payload in payloads] == [
+            "completed",
+            "missing",
+            "missing",
+        ]
+        loaded = payloads[0]
+        assert loaded["state_hash_after"] == content_sha256(personal)
+        assert loaded["records_read"][0]["content"] == reflection
+        assert loaded["records_read"][0]["json_pointer"] == "/reflections/0"
+
+    def test_recorded_load_exposes_legacy_migration_transition(self):
+        """A load-time migration should retain distinct before and after hashes."""
+        memory_module.MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        legacy = {"summary": "Old summary", "session_count": 2}
+        memory_module._agent_path("haiku").write_text(json.dumps(legacy))
+        recorder = _make_recorder()
+
+        loaded = memory_module.load_all(["haiku"], recorder=recorder)
+
+        payload = recorder.record_event.call_args_list[0].args[1]
+        assert payload["state_hash_before"] == content_sha256(legacy)
+        assert payload["state_hash_after"] == content_sha256(
+            loaded["personal"]["haiku"]
+        )
+        assert payload["state_changed"] is True
+        assert payload["records_read"][0]["source_session"] == "legacy"
+
+
+class TestMemoryProvenance:
+    """Verify item selection and writes without changing saved memory schemas."""
+
+    def test_context_references_match_recent_render_window(self):
+        """Only the exact recent shared and personal entries should be referenced."""
+        personal_entries = [
+            {
+                "session": number,
+                "goal": f"P{number}",
+                "summary": f"S{number}",
+                "my_contributions": "C",
+                "open_questions": [],
+            }
+            for number in (1, 2, 3)
+        ]
+        shared_entries = [
+            {"session": number, "goal": f"G{number}", "items": [f"D{number}"]}
+            for number in (1, 2, 3)
+        ]
+
+        references = memory_module.select_context_references(
+            "haiku",
+            {"session_count": 3, "reflections": personal_entries},
+            {"session_count": 3, "decisions": shared_entries},
+            window=2,
+        )
+
+        assert [item["json_pointer"] for item in references] == [
+            "/decisions/1",
+            "/decisions/2",
+            "/reflections/1",
+            "/reflections/2",
+        ]
+        assert [item["content"] for item in references] == (
+            shared_entries[1:] + personal_entries[1:]
+        )
+        assert all(
+            item["item_sha256"] == content_sha256(item["content"])
+            for item in references
+        )
+
+    def test_personal_write_records_transition_without_changing_file_shape(self):
+        """A reflection write should expose hashes, item content, and its model call."""
+        recorder = _make_recorder()
+        reflection = {
+            "session": 1,
+            "goal": "Test",
+            "summary": "Remembered",
+            "my_contributions": "Checked provenance",
+            "open_questions": [],
+        }
+
+        memory_module.save_personal(
+            "haiku",
+            reflection,
+            1,
+            recorder=recorder,
+            related_model_operation_ids=["model-1"],
+        )
+
+        saved = json.loads(memory_module._agent_path("haiku").read_text())
+        assert saved == {"session_count": 1, "reflections": [reflection]}
+        event_type, payload = recorder.record_event.call_args.args[:2]
+        assert event_type is EventType.MEMORY_OPERATION
+        assert payload["state_hash_before"] is None
+        assert payload["state_hash_after"] == content_sha256(saved)
+        assert payload["records_written"][0]["content"] == reflection
+        assert payload["records_written"][0]["source_run_id"] == "run-1"
+        assert payload["related_model_operation_ids"] == ["model-1"]
+
+    def test_shared_write_records_before_after_hashes_and_new_item(self):
+        """A shared append should identify both states and its exact new decision."""
+        first = {"session": 1, "goal": "First", "items": ["A"]}
+        second = {"session": 2, "goal": "Second", "items": ["B"]}
+        memory_module.save_shared([first], 1)
+        before = {"session_count": 1, "decisions": [first]}
+        recorder = _make_recorder()
+
+        memory_module.save_shared(
+            [second],
+            2,
+            recorder=recorder,
+            related_model_operation_ids=["merge-1"],
+        )
+
+        after = {"session_count": 2, "decisions": [first, second]}
+        saved = json.loads(memory_module._shared_path().read_text())
+        assert saved == after
+        payload = recorder.record_event.call_args.args[1]
+        written = payload["records_written"][0]
+        assert payload["state_hash_before"] == content_sha256(before)
+        assert payload["state_hash_after"] == content_sha256(after)
+        assert written["json_pointer"] == "/decisions/1"
+        assert written["item_sha256"] == content_sha256(second)
+        assert written["content"] == second
+        assert payload["related_model_operation_ids"] == ["merge-1"]
+
+
+def _make_recorder() -> MagicMock:
+    """Build the minimal recorder contract used by memory provenance tests."""
+    recorder = MagicMock()
+    recorder.manifest.run_id = "run-1"
+    recorder.manifest.memory = SimpleNamespace(
+        policy_name="phase2a-structured",
+        policy_version="1.0",
+    )
+    return recorder
 
 
 # ---------------------------------------------------------------------------

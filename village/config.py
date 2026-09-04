@@ -10,9 +10,28 @@
 
 from __future__ import annotations
 
-import yaml
+import math
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+SUPPORTED_PROVIDERS = frozenset({"anthropic", "openai", "google"})
+SUPPORTED_TASK_SEMANTICS = frozenset(
+    {"produce_new", "continue", "revise", "reuse_if_valid", "verify"}
+)
+
+
+class ConfigError(ValueError):
+    """Report an invalid configuration value with its field path.
+
+    Why:
+        Configuration failures should stop the program before an API call and identify
+        the exact field the user needs to repair.
+    """
 
 
 @dataclass
@@ -26,6 +45,8 @@ class AgentConfig:
         display_name: Short name shown in the terminal UI.
         color: rich color string for this agent's panel border.
         persona: System prompt segment describing the agent's personality.
+        provider: Provider adapter name used to construct the agent.
+        enabled: Whether the agent participates in the configured roster.
 
     Why:
         Grouping per-agent fields into a dataclass (rather than keeping them as a
@@ -38,6 +59,10 @@ class AgentConfig:
     display_name: str
     color: str
     persona: str
+    # Defaults preserve direct construction in existing tests until Unit 2 updates
+    # every runtime consumer to use the file-configured provider and roster state.
+    provider: str = ""
+    enabled: bool = True
 
 
 @dataclass
@@ -75,12 +100,12 @@ class Pricing:
     Args:
         claude_haiku_input / _output: Prices for claude-haiku-4-5.
         gpt4o_mini_input / _output:   Prices for gpt-4o-mini.
-        gemini_flash_input / _output: Prices for gemini-1.5-flash.
+        gemini_flash_input / _output: Prices for gemini-2.5-flash.
 
     Why:
         Keeping prices in config (not hardcoded in CostController) means you can
-        update them without touching Python. They are never fetched live — this is
-        intentional to avoid an external dependency in a learning project.
+        update them without touching Python. PRICING.md records the official sources,
+        verification date, refresh procedure, and estimate limitations.
     """
 
     claude_haiku_input: float
@@ -92,6 +117,40 @@ class Pricing:
 
 
 @dataclass
+class ExperimentConfig:
+    """Configure durable run identity and provenance for interactive sessions.
+
+    Args:
+        run_root: Parent directory for per-run experiment bundles.
+        experiment_id: Optional study identity shared by related runs.
+        task_definition_id: Stable identity for this task entry point.
+        condition_id: Experimental condition represented by current configuration.
+        task_semantic: Whether prior work may satisfy the new task instance.
+        prior_references: Explicit prior artifacts or states required by the semantic.
+        memory_policy_name: Honest label for the current memory implementation.
+        memory_policy_version: Version of that implementation contract.
+        pricing_verification_date: Date the configured rates were checked.
+        prompt_template_version: Version label for the system prompt template.
+
+    Why:
+        Interactive prompts vary each run, while these values describe the stable
+        experimental condition. Keeping them in configuration prevents main.py
+        from inventing research metadata after execution.
+    """
+
+    run_root: str = "data/runs"
+    experiment_id: str | None = None
+    task_definition_id: str = "interactive-session-v1"
+    condition_id: str = "phase2a-structured-memory"
+    task_semantic: str = "produce_new"
+    prior_references: list[str] = field(default_factory=list)
+    memory_policy_name: str = "phase2a-structured"
+    memory_policy_version: str = "1.0"
+    pricing_verification_date: str = "2026-09-03"
+    prompt_template_version: str = "1.0"
+
+
+@dataclass
 class Config:
     """
     Top-level config object assembled from config.yaml.
@@ -100,6 +159,7 @@ class Config:
         cost_controls: Session limits and rate-control settings.
         pricing: Per-million-token prices for cost estimates.
         agents: Dict mapping agent name → AgentConfig (e.g., "haiku" → AgentConfig(...)).
+        experiment: Run identity, task semantics, and provenance configuration.
 
     Why:
         A single Config object is constructed once in main.py and passed to every
@@ -111,6 +171,73 @@ class Config:
     cost_controls: CostControls
     pricing: Pricing
     agents: dict[str, AgentConfig] = field(default_factory=dict)
+    experiment: ExperimentConfig = field(default_factory=ExperimentConfig)
+
+
+def _require_mapping(value: Any, path: str) -> dict[str, Any]:
+    """Return a configuration mapping or raise a field-specific error."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"Configuration field '{path}' must be a mapping.")
+    return value
+
+
+def _required(mapping: dict[str, Any], key: str, parent: str) -> Any:
+    """Return a required mapping value and name its full path when absent."""
+    if key not in mapping:
+        raise ConfigError(f"Missing required configuration field '{parent}.{key}'.")
+    return mapping[key]
+
+
+def _require_string(value: Any, path: str) -> str:
+    """Return a stripped, nonempty string for a configuration field."""
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"Configuration field '{path}' must be a nonempty string.")
+    return value.strip()
+
+
+def _require_bool(value: Any, path: str) -> bool:
+    """Require an actual YAML boolean instead of applying Python truthiness."""
+    if not isinstance(value, bool):
+        raise ConfigError(f"Configuration field '{path}' must be a boolean.")
+    return value
+
+
+def _require_int(value: Any, path: str, *, minimum: int) -> int:
+    """Require an integer at or above the specified inclusive minimum."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"Configuration field '{path}' must be an integer.")
+    if value < minimum:
+        raise ConfigError(
+            f"Configuration field '{path}' must be at least {minimum}, got {value}."
+        )
+    return value
+
+
+def _require_number(value: Any, path: str, *, minimum: float) -> float:
+    """Require a finite numeric configuration value above a lower bound."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"Configuration field '{path}' must be a number.")
+    numeric_value = float(value)
+    if not math.isfinite(numeric_value):
+        raise ConfigError(f"Configuration field '{path}' must be finite.")
+    if numeric_value < minimum:
+        raise ConfigError(
+            f"Configuration field '{path}' must be at least {minimum}, got {value}."
+        )
+    return numeric_value
+
+
+def _require_string_list(value: Any, path: str) -> list[str]:
+    """Require a list of distinct nonempty strings for explicit references."""
+    if not isinstance(value, list):
+        raise ConfigError(f"Configuration field '{path}' must be a list.")
+    validated = [
+        _require_string(item, f"{path}[{index}]")
+        for index, item in enumerate(value)
+    ]
+    if len(validated) != len(set(validated)):
+        raise ConfigError(f"Configuration field '{path}' must not contain duplicates.")
+    return validated
 
 
 def load_config(config_path: str | Path = "config.yaml") -> Config:
@@ -137,46 +264,206 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
             "Make sure config.yaml is in the project root."
         )
 
-    with open(path, "r") as f:
-        raw = yaml.safe_load(f)  # safe_load prevents arbitrary Python object execution
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f)  # safe_load prevents arbitrary Python object execution
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in '{path}': {exc}") from exc
 
-    # Build CostControls — this will raise KeyError immediately if a field is missing,
-    # which is intentional: better a clear error at startup than a confusing one later.
-    cc_raw = raw["cost_controls"]
+    root = _require_mapping(raw, "config")
+    cc_raw = _require_mapping(
+        _required(root, "cost_controls", "config"), "cost_controls"
+    )
     cost_controls = CostControls(
-        max_turns_per_session=int(cc_raw["max_turns_per_session"]),
-        inter_turn_delay_seconds=float(cc_raw["inter_turn_delay_seconds"]),
-        per_agent_token_cap=int(cc_raw["per_agent_token_cap"]),
-        thinking_enabled=bool(cc_raw["thinking_enabled"]),
-        user_input_enabled=bool(cc_raw["user_input_enabled"]),
-        # memory_history_window defaults to 3 if not specified in config.yaml
-        memory_history_window=int(cc_raw.get("memory_history_window", 3)),
-        # web_search_enabled defaults to False — feature is invisible when off
-        web_search_enabled=bool(cc_raw.get("web_search_enabled", False)),
-        # log_phase determines the subdirectory under logs/ for session JSONL files
-        log_phase=str(cc_raw.get("log_phase", "default")),
+        max_turns_per_session=_require_int(
+            _required(cc_raw, "max_turns_per_session", "cost_controls"),
+            "cost_controls.max_turns_per_session",
+            minimum=1,
+        ),
+        inter_turn_delay_seconds=_require_number(
+            _required(cc_raw, "inter_turn_delay_seconds", "cost_controls"),
+            "cost_controls.inter_turn_delay_seconds",
+            minimum=0.0,
+        ),
+        per_agent_token_cap=_require_int(
+            _required(cc_raw, "per_agent_token_cap", "cost_controls"),
+            "cost_controls.per_agent_token_cap",
+            minimum=1,
+        ),
+        thinking_enabled=_require_bool(
+            _required(cc_raw, "thinking_enabled", "cost_controls"),
+            "cost_controls.thinking_enabled",
+        ),
+        user_input_enabled=_require_bool(
+            _required(cc_raw, "user_input_enabled", "cost_controls"),
+            "cost_controls.user_input_enabled",
+        ),
+        memory_history_window=_require_int(
+            cc_raw.get("memory_history_window", 3),
+            "cost_controls.memory_history_window",
+            minimum=0,
+        ),
+        web_search_enabled=_require_bool(
+            cc_raw.get("web_search_enabled", False),
+            "cost_controls.web_search_enabled",
+        ),
+        log_phase=_require_string(
+            cc_raw.get("log_phase", "default"), "cost_controls.log_phase"
+        ),
     )
 
     # Build Pricing
-    p_raw = raw["pricing"]
+    p_raw = _require_mapping(_required(root, "pricing", "config"), "pricing")
     pricing = Pricing(
-        claude_haiku_input=float(p_raw["claude_haiku_input"]),
-        claude_haiku_output=float(p_raw["claude_haiku_output"]),
-        gpt4o_mini_input=float(p_raw["gpt4o_mini_input"]),
-        gpt4o_mini_output=float(p_raw["gpt4o_mini_output"]),
-        gemini_flash_input=float(p_raw["gemini_flash_input"]),
-        gemini_flash_output=float(p_raw["gemini_flash_output"]),
+        claude_haiku_input=_require_number(
+            _required(p_raw, "claude_haiku_input", "pricing"),
+            "pricing.claude_haiku_input",
+            minimum=0.0,
+        ),
+        claude_haiku_output=_require_number(
+            _required(p_raw, "claude_haiku_output", "pricing"),
+            "pricing.claude_haiku_output",
+            minimum=0.0,
+        ),
+        gpt4o_mini_input=_require_number(
+            _required(p_raw, "gpt4o_mini_input", "pricing"),
+            "pricing.gpt4o_mini_input",
+            minimum=0.0,
+        ),
+        gpt4o_mini_output=_require_number(
+            _required(p_raw, "gpt4o_mini_output", "pricing"),
+            "pricing.gpt4o_mini_output",
+            minimum=0.0,
+        ),
+        gemini_flash_input=_require_number(
+            _required(p_raw, "gemini_flash_input", "pricing"),
+            "pricing.gemini_flash_input",
+            minimum=0.0,
+        ),
+        gemini_flash_output=_require_number(
+            _required(p_raw, "gemini_flash_output", "pricing"),
+            "pricing.gemini_flash_output",
+            minimum=0.0,
+        ),
+    )
+
+    experiment_raw = _require_mapping(
+        _required(root, "experiment", "config"), "experiment"
+    )
+    task_semantic = _require_string(
+        _required(experiment_raw, "task_semantic", "experiment"),
+        "experiment.task_semantic",
+    )
+    if task_semantic not in SUPPORTED_TASK_SEMANTICS:
+        supported = ", ".join(sorted(SUPPORTED_TASK_SEMANTICS))
+        raise ConfigError(
+            "Configuration field 'experiment.task_semantic' must be one of: "
+            f"{supported}."
+        )
+    prior_references = _require_string_list(
+        experiment_raw.get("prior_references", []),
+        "experiment.prior_references",
+    )
+    if task_semantic != "produce_new" and not prior_references:
+        raise ConfigError(
+            "Configuration field 'experiment.prior_references' is required "
+            f"for task semantic '{task_semantic}'."
+        )
+    pricing_verification_date = _require_string(
+        _required(
+            experiment_raw, "pricing_verification_date", "experiment"
+        ),
+        "experiment.pricing_verification_date",
+    )
+    try:
+        date.fromisoformat(pricing_verification_date)
+    except ValueError as exc:
+        raise ConfigError(
+            "Configuration field 'experiment.pricing_verification_date' "
+            "must be an ISO date."
+        ) from exc
+    experiment_id = experiment_raw.get("experiment_id")
+    if experiment_id is not None:
+        experiment_id = _require_string(
+            experiment_id, "experiment.experiment_id"
+        )
+    experiment = ExperimentConfig(
+        run_root=_require_string(
+            _required(experiment_raw, "run_root", "experiment"),
+            "experiment.run_root",
+        ),
+        experiment_id=experiment_id,
+        task_definition_id=_require_string(
+            _required(experiment_raw, "task_definition_id", "experiment"),
+            "experiment.task_definition_id",
+        ),
+        condition_id=_require_string(
+            _required(experiment_raw, "condition_id", "experiment"),
+            "experiment.condition_id",
+        ),
+        task_semantic=task_semantic,
+        prior_references=prior_references,
+        memory_policy_name=_require_string(
+            _required(experiment_raw, "memory_policy_name", "experiment"),
+            "experiment.memory_policy_name",
+        ),
+        memory_policy_version=_require_string(
+            _required(experiment_raw, "memory_policy_version", "experiment"),
+            "experiment.memory_policy_version",
+        ),
+        pricing_verification_date=pricing_verification_date,
+        prompt_template_version=_require_string(
+            _required(experiment_raw, "prompt_template_version", "experiment"),
+            "experiment.prompt_template_version",
+        ),
     )
 
     # Build one AgentConfig per agent key in the YAML
+    agents_raw = _require_mapping(_required(root, "agents", "config"), "agents")
+    if not agents_raw:
+        raise ConfigError("Configuration field 'agents' must contain at least one agent.")
+
     agents: dict[str, AgentConfig] = {}
-    for name, agent_raw in raw["agents"].items():
+    for raw_name, raw_agent in agents_raw.items():
+        name = _require_string(raw_name, "agents.<agent_id>")
+        agent_path = f"agents.{name}"
+        agent_raw = _require_mapping(raw_agent, agent_path)
+        provider = _require_string(
+            _required(agent_raw, "provider", agent_path), f"{agent_path}.provider"
+        )
+        if provider not in SUPPORTED_PROVIDERS:
+            supported = ", ".join(sorted(SUPPORTED_PROVIDERS))
+            raise ConfigError(
+                f"Configuration field '{agent_path}.provider' must be one of: {supported}."
+            )
+
         agents[name] = AgentConfig(
             name=name,
-            model=agent_raw["model"],
-            display_name=agent_raw["display_name"],
-            color=agent_raw["color"],
-            persona=agent_raw["persona"].strip(),  # strip leading/trailing whitespace from YAML block scalar
+            model=_require_string(
+                _required(agent_raw, "model", agent_path), f"{agent_path}.model"
+            ),
+            display_name=_require_string(
+                _required(agent_raw, "display_name", agent_path),
+                f"{agent_path}.display_name",
+            ),
+            color=_require_string(
+                _required(agent_raw, "color", agent_path), f"{agent_path}.color"
+            ),
+            persona=_require_string(
+                _required(agent_raw, "persona", agent_path), f"{agent_path}.persona"
+            ),
+            provider=provider,
+            enabled=_require_bool(
+                _required(agent_raw, "enabled", agent_path), f"{agent_path}.enabled"
+            ),
         )
 
-    return Config(cost_controls=cost_controls, pricing=pricing, agents=agents)
+    if not any(agent.enabled for agent in agents.values()):
+        raise ConfigError("Configuration must enable at least one agent.")
+
+    return Config(
+        cost_controls=cost_controls,
+        pricing=pricing,
+        agents=agents,
+        experiment=experiment,
+    )

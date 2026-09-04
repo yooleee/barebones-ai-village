@@ -8,16 +8,17 @@
 #                  (monitor/run_offline.py) consume what this produces. It is the
 #                  one place that knows the on-disk log format.
 # Assumptions: Logs are JSONL written by village/chat_room.py::_log_turn, so each
-#              line has exactly: timestamp, round, turn, role, agent, model,
-#              thinking, content, input_tokens, output_tokens. This reader does
+#              line has the core turn fields plus optional response-format
+#              provenance on newer logs. This reader does
 #              NOT mutate the raw log — the raw log is immutable history.
 # =============================================================================
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from experiment.legacy import CompatibleRun, load_compatible_run
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,8 @@ class TurnEntry:
     content: str                # The message posted to shared history.
     input_tokens: int           # Prompt tokens (0 for user turns).
     output_tokens: int          # Generated tokens (0 for user turns).
+    response_format: str | None = None  # Parser classification on newer assistant turns.
+    raw_response: str | None = None     # Original text for recovered/malformed responses.
 
 
 def session_id_from_path(path: Path) -> str:
@@ -52,7 +55,7 @@ def session_id_from_path(path: Path) -> str:
     Derive the session_id from a log file path.
 
     Args:
-        path: Path to a session JSONL file, e.g. logs/phase_1/session_20260302_160807.jsonl.
+        path: Legacy session JSONL path or current run-bundle directory.
 
     Returns:
         The filename stem as a string, e.g. "session_20260302_160807".
@@ -62,7 +65,44 @@ def session_id_from_path(path: Path) -> str:
         metadata file. Deriving it only from the filename (not from log contents)
         keeps it stable across re-runs and independent of what the detectors do.
     """
+    if path.is_dir():
+        return path.name
+    if path.name == "events.jsonl" and (path.parent / "manifest.json").exists():
+        return path.parent.name
     return path.stem
+
+
+def turn_entries_from_run(compatible: CompatibleRun) -> list[TurnEntry]:
+    """Convert one compatibility view into the monitor's indexed turn records.
+
+    Args:
+        compatible: Read-only legacy or current run view.
+
+    Returns:
+        TurnEntry records indexed in committed conversation order.
+
+    Why:
+        Keeping this mapping separate lets callers retain run metadata without
+        reading and parsing the same source a second time.
+    """
+    return [
+        TurnEntry(
+            turn_global_index=index,
+            timestamp=turn.timestamp,
+            round=turn.round,
+            turn=turn.turn,
+            role=turn.role,
+            agent=turn.agent,
+            model=turn.model,
+            thinking=turn.thinking,
+            content=turn.content,
+            input_tokens=turn.input_tokens,
+            output_tokens=turn.output_tokens,
+            response_format=turn.response_format,
+            raw_response=turn.raw_response,
+        )
+        for index, turn in enumerate(compatible.turns, start=1)
+    ]
 
 
 def load_session(path: Path) -> list[TurnEntry]:
@@ -70,7 +110,7 @@ def load_session(path: Path) -> list[TurnEntry]:
     Read a session JSONL log and return its entries in file order with global indices.
 
     Args:
-        path: Path to a session JSONL file.
+        path: Legacy session JSONL file, run-bundle directory, or bundle events file.
 
     Returns:
         A list of TurnEntry, one per non-blank line, in the order they appear in
@@ -90,16 +130,4 @@ def load_session(path: Path) -> list[TurnEntry]:
         Counting entries in file order is the robust computation, and it
         intentionally includes user turns so every physical log line has an index.
     """
-    entries: list[TurnEntry] = []
-    # enumerate(start=1): the global index is 1-based per the schema spec.
-    index = 0
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            # Tolerate a trailing blank line (logs end with a newline after the
-            # last flush). Blank lines are not entries and must not consume an index.
-            continue
-        index += 1
-        raw = json.loads(line)
-        entries.append(TurnEntry(turn_global_index=index, **raw))
-    return entries
+    return turn_entries_from_run(load_compatible_run(path))

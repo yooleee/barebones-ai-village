@@ -241,15 +241,14 @@ def show_session_summary(report: UsageReport) -> None:
     # Build a rich Table — rows are added programmatically below
     table = Table(box=box.SIMPLE_HEAVY, show_header=True, header_style="bold")
     table.add_column("Agent",          style="bold")
-    table.add_column("Turns",          justify="right")
+    table.add_column("Calls",          justify="right")
     table.add_column("Input Tokens",   justify="right")
     table.add_column("Output Tokens",  justify="right")
     table.add_column("Total Tokens",   justify="right")
     table.add_column("Est. Cost (USD)", justify="right")
 
     for name, usage in report.per_agent.items():
-        # Per-agent estimated cost: proportional to their share of the total cost
-        agent_cost = _per_agent_cost(name, usage.input_tokens, usage.output_tokens, report)
+        agent_cost = report.per_agent_cost_usd[name]
         silenced_marker = " [dim](silenced)[/dim]" if usage.silenced else ""
         table.add_row(
             f"{name}{silenced_marker}",
@@ -273,45 +272,6 @@ def show_session_summary(report: UsageReport) -> None:
 
     _console.print(table)
     _console.print()
-
-
-def _per_agent_cost(
-    agent_name: str,
-    input_tokens: int,
-    output_tokens: int,
-    report: UsageReport,
-) -> float:
-    """
-    Compute the per-agent estimated USD cost for the summary table.
-
-    Args:
-        agent_name: Internal agent name key.
-        input_tokens: Agent's total input tokens.
-        output_tokens: Agent's total output tokens.
-        report: Full UsageReport (used to cross-check total — not strictly needed
-                here, but passed for potential future use).
-
-    Returns:
-        Estimated cost in USD for this agent.
-
-    Why:
-        This mirrors the logic in cost_controller._compute_cost() but is local to
-        display because display shouldn't import CostController internals. The
-        duplication is small and isolated — a DRY tradeoff worth making here to
-        preserve module boundaries.
-    """
-    # Prices per million tokens (USD) — must match config.yaml
-    price_map = {
-        "haiku":        (0.80,  4.00),
-        "gpt4o_mini":   (0.15,  0.60),
-        "gemini_flash": (0.15,  0.60),   # gemini-2.5-flash
-    }
-    if agent_name not in price_map:
-        return 0.0
-    in_price, out_price = price_map[agent_name]
-    return (input_tokens / 1_000_000) * in_price + (output_tokens / 1_000_000) * out_price
-
-
 def show_completion_vote(display_name: str, color: str) -> None:
     """
     Print a notice when an agent votes [COMPLETE] for this round.

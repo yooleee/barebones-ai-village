@@ -117,6 +117,38 @@ class TestLoader:
         assert first.agent == "haiku"
         assert isinstance(first.output_tokens, int)
 
+    def test_loads_new_response_provenance_without_breaking_old_logs(self, tmp_path):
+        """Optional parser metadata is available while historical rows keep defaults."""
+        base = {
+            "timestamp": "2026-09-03T12:00:00",
+            "round": 1,
+            "turn": 1,
+            "role": "assistant",
+            "agent": "haiku",
+            "model": "test-model",
+            "thinking": None,
+            "content": "answer",
+            "input_tokens": 10,
+            "output_tokens": 5,
+        }
+        new = {
+            **base,
+            "turn": 2,
+            "response_format": "recovered",
+            "raw_response": "[Thinking]: note [MESSAGE]: answer",
+        }
+        path = tmp_path / "session.jsonl"
+        path.write_text(
+            json.dumps(base) + "\n" + json.dumps(new) + "\n",
+            encoding="utf-8",
+        )
+
+        old_entry, new_entry = load_session(path)
+        assert old_entry.response_format is None
+        assert old_entry.raw_response is None
+        assert new_entry.response_format == "recovered"
+        assert new_entry.raw_response == new["raw_response"]
+
 
 def _find(detections, category, agent):
     """

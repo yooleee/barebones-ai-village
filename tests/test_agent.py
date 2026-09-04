@@ -6,19 +6,26 @@
 # =============================================================================
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
+import village.agent as agent_module
+from experiment.recorder import RecorderWriteError
+from experiment.schema import EventType, ModelOperationPurpose
 from village.agent import (
+    Agent,
     AgentResponse,
+    ResponseFormat,
+    _parse_model_text,
     _parse_thinking_and_message,
     _parse_complete_vote,
     _collapse_consecutive_roles,
     _build_system_prompt,
+    _gemini_usage_counts,
     ClaudeAgent,
     OpenAIAgent,
     GeminiAgent,
 )
-from village.config import AgentConfig
+from village.config import AgentConfig, Config, CostControls, Pricing
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +84,61 @@ class TestParseThinkingAndMessage:
         assert thinking == "lots of space"
         assert message == "also space"
 
+    @pytest.mark.parametrize(
+        ("raw", "thinking", "message"),
+        [
+            (
+                "[Thinking]: private note\n[MESSAGE]: public answer",
+                "private note",
+                "public answer",
+            ),
+            (
+                "[THINKING] private note [/THINKING]\n[MESSAGE] public answer [/MESSAGE]",
+                "private note",
+                "public answer",
+            ),
+            (
+                "[THINKING] private note [/MESSAGE] public answer [COMPLETE]",
+                "private note",
+                "public answer [COMPLETE]",
+            ),
+        ],
+    )
+    def test_recovers_historical_marker_variants(self, raw, thinking, message):
+        """Known provider variants should not leak envelope markers into content."""
+        parsed = _parse_model_text(raw, thinking_expected=True)
+        assert parsed.thinking == thinking
+        assert parsed.message == message
+        assert parsed.response_format is ResponseFormat.RECOVERED
+        assert parsed.raw_response == raw
+
+    def test_preserves_ambiguous_malformed_response(self):
+        """An uncertain split remains intact and observable instead of losing text."""
+        raw = "[Flash]: [THINKING] private note\n[Flash]: public answer"
+        parsed = _parse_model_text(raw, thinking_expected=True)
+        assert parsed.thinking is None
+        assert parsed.message == raw
+        assert parsed.response_format is ResponseFormat.MALFORMED
+        assert parsed.raw_response == raw
+
+    def test_classifies_message_only_when_thinking_is_disabled(self):
+        """The documented no-thinking envelope is valid rather than malformed."""
+        parsed = _parse_model_text("[MESSAGE] concise answer", thinking_expected=False)
+        assert parsed.thinking is None
+        assert parsed.message == "concise answer"
+        assert parsed.response_format is ResponseFormat.MESSAGE_ONLY
+        assert parsed.raw_response is None
+
+    def test_plain_text_is_malformed_only_when_sections_were_requested(self):
+        """Plain output is valid without thinking and observable when sections were required."""
+        raw = "A plain answer."
+        assert _parse_model_text(
+            raw, thinking_expected=False
+        ).response_format is ResponseFormat.PLAIN
+        assert _parse_model_text(
+            raw, thinking_expected=True
+        ).response_format is ResponseFormat.MALFORMED
+
 
 # ---------------------------------------------------------------------------
 # Tests for _parse_complete_vote
@@ -90,18 +152,35 @@ class TestParseCompleteVote:
     """
 
     def test_detects_complete_tag_at_end(self):
-        """Standard usage: [COMPLETE] at the end of a message."""
-        assert _parse_complete_vote("Great work everyone! [COMPLETE]") is True
+        """A standalone final-line tag should count as an explicit vote."""
+        assert _parse_complete_vote("Great work everyone!\n[COMPLETE]") is True
 
-    def test_detects_complete_tag_mid_message(self):
-        """[COMPLETE] can appear anywhere in the message, not just at the end."""
-        assert _parse_complete_vote("I think we're done [COMPLETE] for now.") is True
+    def test_rejects_inline_complete_tag(self):
+        """An inline tag may be quoted or conditional, so it is not a vote."""
+        assert _parse_complete_vote("I think we're done [COMPLETE] for now.") is False
 
     def test_case_insensitive(self):
-        """The tag should be detected regardless of casing."""
+        """A standalone tag should be detected regardless of casing."""
         assert _parse_complete_vote("[complete]") is True
         assert _parse_complete_vote("[Complete]") is True
         assert _parse_complete_vote("[COMPLETE]") is True
+
+    def test_accepts_bold_standalone_final_line(self):
+        """Markdown emphasis should not invalidate an otherwise explicit vote."""
+        assert _parse_complete_vote("Everything is settled.\n**[COMPLETE]**") is True
+
+    def test_rejects_referenced_marker_from_live_session(self):
+        """Reporting other agents' markers must not become this agent's vote."""
+        message = "All three agents have marked [COMPLETE]. There is nothing left."
+        assert _parse_complete_vote(message) is False
+
+    def test_rejects_conditional_marker(self):
+        """A condition after the marker means the agent has not voted unambiguously."""
+        assert _parse_complete_vote("[COMPLETE] if the group agrees") is False
+
+    def test_rejects_standalone_marker_followed_by_prose(self):
+        """Only the final nonempty line can carry the machine-readable vote."""
+        assert _parse_complete_vote("[COMPLETE]\nWaiting for feedback.") is False
 
     def test_no_false_positive_on_completed(self):
         """The word 'completed' without brackets should NOT trigger a vote."""
@@ -231,12 +310,50 @@ class TestBuildSystemPrompt:
         assert "[MESSAGE]" not in prompt
 
     def test_includes_completion_instruction(self):
-        """The system prompt should include the [COMPLETE] voting instruction."""
+        """The system prompt should state the standalone final-line vote contract."""
         prompt = _build_system_prompt(
             persona="P", goal="G", thinking_enabled=False
         )
         assert "[COMPLETE]" in prompt
+        assert "on its own final line" in prompt
         assert "session to end early" in prompt
+
+    def test_agent_wrapper_uses_configured_memory_window(self):
+        """Agent prompt assembly should honor the runtime memory-window setting."""
+        agent = MagicMock(spec=Agent)
+        agent.config = _make_agent_config()
+        agent.thinking_enabled = False
+        agent.user_input_enabled = False
+        agent.web_search_enabled = False
+        agent.memory_history_window = 1
+        personal = {
+            "session_count": 2,
+            "reflections": [
+                {
+                    "session": 1,
+                    "goal": "Old goal",
+                    "summary": "Old summary",
+                    "my_contributions": "Old contribution",
+                    "open_questions": [],
+                },
+                {
+                    "session": 2,
+                    "goal": "Recent goal",
+                    "summary": "Recent summary",
+                    "my_contributions": "Recent contribution",
+                    "open_questions": [],
+                },
+            ],
+        }
+
+        prompt = Agent.build_system_prompt(
+            agent,
+            goal="Current goal",
+            personal_memory=personal,
+        )
+
+        assert "Recent summary" in prompt
+        assert "Old summary" not in prompt
 
 
 class TestRenderStructuredMemory:
@@ -382,6 +499,122 @@ class TestClaudeAgent:
         call_kwargs = mock_client.messages.create.call_args.kwargs
         assert call_kwargs["messages"] == history
 
+    @patch("village.agent.anthropic.Anthropic")
+    def test_records_one_successful_provider_operation(self, mock_anthropic_cls):
+        """A successful API call should emit start and finish records with usage."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        mock_client.messages.create.return_value = self._make_mock_anthropic_response(
+            "[MESSAGE] recorded", 20, 10
+        )
+        recorder = MagicMock()
+        agent = ClaudeAgent(
+            _make_agent_config("haiku"),
+            thinking_enabled=False,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.00007,
+            usage_recorder=lambda _name, _input, _output: None,
+        )
+
+        result = agent.generate(
+            history=[{"role": "user", "content": "Start"}],
+            goal="goal",
+            personal_memory={
+                "session_count": 1,
+                "reflections": [
+                    {
+                        "session": 1,
+                        "goal": "Earlier",
+                        "summary": "Prior summary",
+                        "my_contributions": "Prior contribution",
+                        "open_questions": [],
+                    }
+                ],
+            },
+            shared_memory={
+                "session_count": 1,
+                "decisions": [
+                    {"session": 1, "goal": "Earlier", "items": ["Keep it small"]}
+                ],
+            },
+            purpose=ModelOperationPurpose.CONVERSATION,
+            retry_attempt=2,
+        )
+
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+        ]
+        started = recorder.record_event.call_args_list[0].args[1]
+        finished = recorder.record_event.call_args_list[1].args[1]
+        assert started["purpose"] == "conversation"
+        assert started["retry_attempt"] == 2
+        assert [
+            item["content"] for item in started["memory_item_references"]
+        ] == [
+            {"session": 1, "goal": "Earlier", "items": ["Keep it small"]},
+            {
+                "session": 1,
+                "goal": "Earlier",
+                "summary": "Prior summary",
+                "my_contributions": "Prior contribution",
+                "open_questions": [],
+            },
+        ]
+        assert finished["input_tokens"] == 20
+        assert finished["output_tokens"] == 10
+        assert finished["estimated_cost_usd"] == pytest.approx(0.00007)
+        assert result.model_operation_ids == [
+            recorder.record_event.call_args_list[0].kwargs["operation_id"]
+        ]
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_failed_provider_call_records_no_invented_usage(self, mock_anthropic_cls):
+        """Provider exceptions should emit failure metadata without token estimates."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        mock_client.messages.create.side_effect = RuntimeError("provider unavailable")
+        recorder = MagicMock()
+        agent = ClaudeAgent(
+            _make_agent_config("haiku"),
+            thinking_enabled=False,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.0,
+            usage_recorder=lambda _name, _input, _output: None,
+        )
+
+        with pytest.raises(RuntimeError, match="provider unavailable"):
+            agent.generate(history=[], goal="goal")
+
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FAILED,
+        ]
+        failed = recorder.record_event.call_args_list[1].args[1]
+        assert failed["exception_category"] == "RuntimeError"
+        assert "input_tokens" not in failed
+        assert "output_tokens" not in failed
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_recorder_start_failure_prevents_provider_call(self, mock_anthropic_cls):
+        """Fail-closed recording must stop a paid call before it is attempted."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        recorder = MagicMock()
+        recorder.record_event.side_effect = RecorderWriteError("disk unavailable")
+        agent = ClaudeAgent(
+            _make_agent_config("haiku"),
+            thinking_enabled=False,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.0,
+            usage_recorder=lambda _name, _input, _output: None,
+        )
+
+        with pytest.raises(RecorderWriteError, match="disk unavailable"):
+            agent.generate(history=[], goal="goal")
+
+        mock_client.messages.create.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Tests for OpenAIAgent (mocked)
@@ -410,13 +643,24 @@ class TestOpenAIAgent:
             completion_tokens=40,
         )
 
-        agent = OpenAIAgent(_make_agent_config("gpt4o_mini"), thinking_enabled=True)
+        recorder = MagicMock()
+        agent = OpenAIAgent(
+            _make_agent_config("gpt4o_mini"),
+            thinking_enabled=True,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.0001,
+            usage_recorder=lambda _name, _input, _output: None,
+        )
         result = agent.generate(history=[], goal="Test goal.")
 
         assert result.thinking == "My reasoning."
         assert result.message == "My message."
         assert result.input_tokens == 60
         assert result.output_tokens == 40
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+        ]
 
     @patch("village.agent.openai.OpenAI")
     def test_system_message_prepended_to_history(self, mock_openai_cls):
@@ -455,6 +699,23 @@ class TestAgentResponseTotalTokens:
             model="test-model",
         )
         assert r.total_tokens == 150
+
+
+class TestGeminiUsageCounts:
+    """Tests for mapping Gemini's split usage metadata into billable totals."""
+
+    def test_includes_tool_prompt_and_native_thinking_tokens(self):
+        """Gemini fields omitted by candidates-only accounting must be included."""
+        usage = MagicMock()
+        usage.prompt_token_count = 100
+        usage.tool_use_prompt_token_count = 7
+        usage.candidates_token_count = 20
+        usage.thoughts_token_count = 30
+        assert _gemini_usage_counts(usage) == (107, 50)
+
+    def test_missing_usage_metadata_returns_zeroes(self):
+        """A response without metadata should not invent token usage."""
+        assert _gemini_usage_counts(None) == (0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +775,70 @@ class TestClaudeAgentToolUse:
         assert result.input_tokens == 130   # 50 + 80
         assert result.output_tokens == 50   # 20 + 30
         assert "FastAPI" in result.message
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_tool_turn_records_two_model_calls_and_one_tool_operation(
+        self, mock_anthropic_cls
+    ):
+        """A tool round trip should expose both paid calls and the local tool work."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        tool_use_block = MagicMock()
+        tool_use_block.type = "tool_use"
+        tool_use_block.id = "tool-123"
+        tool_use_block.name = "web_search"
+        tool_use_block.input = {"query": "raven memory"}
+        first_response = MagicMock(
+            stop_reason="tool_use", content=[tool_use_block]
+        )
+        first_response.usage.input_tokens = 10
+        first_response.usage.output_tokens = 5
+        text_block = MagicMock(text="[MESSAGE] result")
+        second_response = MagicMock(
+            stop_reason="end_turn", content=[text_block]
+        )
+        second_response.usage.input_tokens = 20
+        second_response.usage.output_tokens = 8
+        mock_client.messages.create.side_effect = [first_response, second_response]
+        recorder = MagicMock()
+        usage_recorder = MagicMock()
+        agent = ClaudeAgent(
+            _make_agent_config("haiku"),
+            thinking_enabled=False,
+            web_search_enabled=True,
+            recorder=recorder,
+            cost_estimator=lambda _name, input_tokens, output_tokens: (
+                input_tokens + output_tokens
+            ) / 1_000_000,
+            usage_recorder=usage_recorder,
+        )
+
+        with (
+            patch("village.tools._execute_tool", return_value="search result"),
+            patch("village.display.show_tool_use"),
+        ):
+            result = agent.generate(history=[], goal="Research.")
+
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+            EventType.TOOL_OPERATION_STARTED,
+            EventType.TOOL_OPERATION_FINISHED,
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+        ]
+        purposes = [
+            item.args[1]["purpose"]
+            for item in recorder.record_event.call_args_list
+            if item.args[0] is EventType.MODEL_OPERATION_STARTED
+        ]
+        assert purposes == ["conversation", "tool_followup"]
+        assert len(result.model_operation_ids) == 2
+        assert result.usage_accounted is True
+        assert usage_recorder.call_args_list == [
+            call("haiku", 10, 5),
+            call("haiku", 20, 8),
+        ]
 
     @patch("village.agent.anthropic.Anthropic")
     def test_no_tool_call_skips_followup(self, mock_anthropic_cls):
@@ -682,8 +1007,149 @@ class TestGeminiAgentToolUse:
 
         mock_client.models.generate_content.return_value = response
 
-        agent = GeminiAgent(_make_agent_config("gemini_flash"), thinking_enabled=False, web_search_enabled=True)
+        recorder = MagicMock()
+        agent = GeminiAgent(
+            _make_agent_config("gemini_flash"),
+            thinking_enabled=False,
+            web_search_enabled=True,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.0001,
+            usage_recorder=lambda _name, _input, _output: None,
+        )
         result = agent.generate(history=[], goal="Test.")
 
         assert mock_client.models.generate_content.call_count == 1
         assert result.message == "No search needed."
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+        ]
+
+    @patch.dict("os.environ", {"GOOGLE_API_KEY": "fake-key"})
+    @patch("village.agent.genai.Client")
+    def test_empty_candidate_parts_finish_as_malformed_operation(
+        self, mock_genai_cls
+    ):
+        """An empty Gemini response must not leave an open paid operation."""
+        mock_client = MagicMock()
+        mock_genai_cls.return_value = mock_client
+        response = MagicMock()
+        response.candidates = [MagicMock()]
+        response.candidates[0].content.parts = None
+        response.candidates[0].finish_reason = "MAX_TOKENS"
+        response.usage_metadata.prompt_token_count = 120
+        response.usage_metadata.tool_use_prompt_token_count = 0
+        response.usage_metadata.candidates_token_count = 0
+        response.usage_metadata.thoughts_token_count = 1024
+        response.usage_metadata.total_token_count = 1144
+        mock_client.models.generate_content.return_value = response
+        recorder = MagicMock()
+        usage_recorder = MagicMock()
+        agent = GeminiAgent(
+            _make_agent_config("gemini_flash"),
+            thinking_enabled=True,
+            recorder=recorder,
+            cost_estimator=lambda _name, _input, _output: 0.002596,
+            usage_recorder=usage_recorder,
+        )
+
+        with pytest.raises(ValueError, match="Gemini returned no text content"):
+            agent.generate(history=[], goal="Summarize this session.")
+
+        assert [item.args[0] for item in recorder.record_event.call_args_list] == [
+            EventType.MODEL_OPERATION_STARTED,
+            EventType.MODEL_OPERATION_FINISHED,
+        ]
+        finished = recorder.record_event.call_args_list[-1]
+        assert finished.args[1]["response_format"] == "malformed"
+        assert finished.args[1]["input_tokens"] == 120
+        assert finished.args[1]["output_tokens"] == 1024
+        usage_recorder.assert_called_once_with("gemini_flash", 120, 1024)
+
+
+# ---------------------------------------------------------------------------
+# Tests for configuration-driven agent construction
+# ---------------------------------------------------------------------------
+
+def _make_build_config(agents: dict[str, AgentConfig]) -> Config:
+    """Build a complete runtime configuration around the requested agent roster."""
+    return Config(
+        cost_controls=CostControls(
+            max_turns_per_session=2,
+            inter_turn_delay_seconds=0.0,
+            per_agent_token_cap=1_000,
+            thinking_enabled=False,
+            user_input_enabled=False,
+            memory_history_window=7,
+            web_search_enabled=True,
+        ),
+        pricing=Pricing(
+            claude_haiku_input=1.0,
+            claude_haiku_output=5.0,
+            gpt4o_mini_input=0.15,
+            gpt4o_mini_output=0.60,
+            gemini_flash_input=0.30,
+            gemini_flash_output=2.50,
+        ),
+        agents=agents,
+    )
+
+
+class TestBuildAgents:
+    """Tests for provider selection, roster filtering, and control propagation."""
+
+    def test_builds_enabled_agents_in_configuration_order(self):
+        """Disabled providers should not initialize and YAML order should define turns."""
+        mini = AgentConfig(
+            "mini", "model-mini", "Mini", "green", "Creative.", "openai", True
+        )
+        haiku = AgentConfig(
+            "haiku", "model-haiku", "Haiku", "cyan", "Pragmatic.", "anthropic", True
+        )
+        flash = AgentConfig(
+            "flash", "model-flash", "Flash", "yellow", "Structured.", "google", False
+        )
+        config = _make_build_config({"mini": mini, "haiku": haiku, "flash": flash})
+        openai_adapter = MagicMock(name="openai_adapter")
+        anthropic_adapter = MagicMock(name="anthropic_adapter")
+        google_adapter = MagicMock(name="google_adapter")
+
+        with patch.dict(
+            agent_module.PROVIDER_ADAPTERS,
+            {
+                "openai": openai_adapter,
+                "anthropic": anthropic_adapter,
+                "google": google_adapter,
+            },
+            clear=True,
+        ):
+            agents = agent_module.build_agents(config)
+
+        assert agents == [
+            openai_adapter.return_value,
+            anthropic_adapter.return_value,
+        ]
+        openai_adapter.assert_called_once_with(
+            mini,
+            thinking_enabled=False,
+            user_input_enabled=False,
+            web_search_enabled=True,
+            memory_history_window=7,
+        )
+        anthropic_adapter.assert_called_once_with(
+            haiku,
+            thinking_enabled=False,
+            user_input_enabled=False,
+            web_search_enabled=True,
+            memory_history_window=7,
+        )
+        google_adapter.assert_not_called()
+
+    def test_rejects_direct_config_with_no_enabled_agents(self):
+        """The builder should remain safe when Config bypasses file validation."""
+        disabled = AgentConfig(
+            "haiku", "model", "Haiku", "cyan", "Persona.", "anthropic", False
+        )
+
+        with pytest.raises(ValueError, match="no enabled agents"):
+            agent_module.build_agents(_make_build_config({"haiku": disabled}))

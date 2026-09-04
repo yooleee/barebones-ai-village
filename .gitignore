@@ -1,12 +1,27 @@
 .env
+.DS_Store
 __pycache__/
 *.pyc
 *.pyo
 data/memory/
-logs/
+data/runs/
+# Runtime logs are ignored by default. Preserve explicitly designed validation evidence.
+logs/*
+!logs/validation/
+logs/validation/*
+!logs/validation/poem_replication/
+logs/validation/poem_replication/*
+!logs/validation/poem_replication/run_*/
+!logs/validation/poem_replication/run_*/*.jsonl
+!logs/validation/poem_memory_sequences/
+!logs/validation/poem_memory_sequences/**
+logs/validation/poem_memory_sequences/**/terminal_transcripts/
 monitor_output/
 .venv/
 .aivillage-venv/
 .pytest_cache/
 .claude/
 .cursorrules
+# Keep regenerated memory and intermediate snapshots private.
+logs/validation/poem_memory_sequences/**/memory/
+logs/validation/poem_memory_sequences/**/memory_snapshots/

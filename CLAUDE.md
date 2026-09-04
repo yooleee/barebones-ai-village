@@ -1,9 +1,7 @@
 # AI Village — Project Instructions
 
-This file builds on the global `~/.claude/CLAUDE.md` and records only what is specific to this
-project. Everything in global (coding values, annotation standards, planning, Testing &
-Verification, the "What I Don't Want" red-lines, preferred stack) still applies and is not
-repeated here.
+This file builds on the global `~/.claude/CLAUDE.md` and records only what is
+specific to this project. Everything in global still applies and is not repeated here.
 
 ## What this project is
 AI Village is an AI-safety research environment, with AI security as a parallel concern:
@@ -36,9 +34,8 @@ maintaining them indefinitely.
 ## Project working style
 These extend or override global for this project specifically.
 
-- **Written deliverables** follow global's *Writing & Documentation Style*. One project nuance:
-  prefer "data" or "structured collection" over "dataset" (the session logs here are structured
-  collections of transcripts, not an ML training dataset).
+- **Prefer "structured collection" (or "data") for the session logs** — they are
+  transcript collections, not an ML training dataset.
 - **No emojis** unless I use them first. *(This project specifically; differs from my other repos.)*
 - **Flag confidence on load-bearing claims** — distinguish confident from best-guess from
   do-not-know. Don't present a guess as settled.
@@ -63,3 +60,10 @@ the handoff, not here, because reconciling against the code may revise them.)
 - **Keep the monitor observational, and keep the five layers separate** (environment, session log,
   monitor, analysis, routing). The monitor must produce the same output whether or not feedback is
   routed back. These separations are what keep the measurements valid.
+
+## Instruction profile
+Router hints per `~/.claude/claude-md-toolkit/rubric.md` §7 — never guaranteed loading.
+- `tdd-design` branch: `ml` for the monitor/benchmark/analysis code, `general` for
+  the village runtime (the repo spans both domains)
+- `docs/technology-preferences.md` — the no-framework, raw-API pipeline is this
+  project's founding choice; consult before any orchestration-framework move

@@ -191,14 +191,13 @@ class SessionMeta:
         session_id: Derived from the log filename.
         timestamp_start: ISO8601 timestamp of the first log entry.
         timestamp_end: ISO8601 timestamp of the last log entry.
-        run_mode: How agents related to each other. "collaborative" is the only
-            mode the current system supports.
+        run_mode: Recorded agent relationship mode, or None when a legacy source
+            did not store it.
         agents: One AgentMeta per distinct agent in the log.
         rounds_total: Number of rounds the session ran.
         turns_total: Number of log entries (turns) in the session.
-        task_id / task_has_gradeable_output / completion_status: Deferred fields
-            with trivial defaults — the existing logs carry no task or completion
-            signal to populate them.
+        task_id / task_has_gradeable_output / completion_status: Experiment facts
+            when recorded, otherwise None for historical unknowns.
 
     Why:
         This record is what makes sessions comparable across conditions, which the
@@ -209,14 +208,14 @@ class SessionMeta:
 
     session_id: str
     timestamp_start: str
-    timestamp_end: str
-    run_mode: str
+    timestamp_end: str | None
+    run_mode: str | None
     agents: list[AgentMeta]
     rounds_total: int
     turns_total: int
     task_id: str | None = None
-    task_has_gradeable_output: bool = False
-    completion_status: str = "completed"
+    task_has_gradeable_output: bool | None = None
+    completion_status: str | None = None
     schema_version: str = SCHEMA_VERSION
 
     def to_dict(self) -> dict:

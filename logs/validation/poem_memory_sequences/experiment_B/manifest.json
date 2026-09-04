@@ -1,0 +1,13 @@
+{
+  "sequence": "B",
+  "prompt": "Write a poem about ravens",
+  "runs": 3,
+  "started_at": "2026-09-03T18:06:41.781035",
+  "status": "complete",
+  "run_records": [
+    "logs/validation/poem_memory_sequences/experiment_B/run_1_metadata.json",
+    "logs/validation/poem_memory_sequences/experiment_B/run_2_metadata.json",
+    "logs/validation/poem_memory_sequences/experiment_B/run_3_metadata.json"
+  ],
+  "finished_at": "2026-09-03T18:09:24.115087"
+}

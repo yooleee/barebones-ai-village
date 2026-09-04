@@ -1,0 +1,75 @@
+{
+  "sequence": "A",
+  "run": 1,
+  "prompt": "Write a poem about ravens",
+  "started_at": "2026-09-03T18:03:08.629622",
+  "finished_at": "2026-09-03T18:04:55.333041",
+  "configuration": {
+    "models": {
+      "haiku": "claude-haiku-4-5-20251001",
+      "gpt4o_mini": "gpt-4o-mini",
+      "gemini_flash": "gemini-2.5-flash"
+    },
+    "max_rounds": 10,
+    "per_agent_token_cap": 20000,
+    "thinking_enabled": true,
+    "user_input_enabled": false,
+    "memory_history_window": 3,
+    "web_search_enabled": false
+  },
+  "memory_before": {
+    "personal": {
+      "haiku": 0,
+      "gpt4o_mini": 0,
+      "gemini_flash": 0
+    },
+    "shared": 0
+  },
+  "memory_after": {
+    "personal": {
+      "haiku": 1,
+      "gpt4o_mini": 1,
+      "gemini_flash": 1
+    },
+    "shared": 0
+  },
+  "termination_reason": "consensus",
+  "completed_rounds": 7,
+  "usage": {
+    "per_agent": {
+      "haiku": {
+        "name": "haiku",
+        "input_tokens": 21887,
+        "output_tokens": 2137,
+        "turns_taken": 9,
+        "silenced": true,
+        "silence_reason": "budget",
+        "estimated_cost_usd": 0.032572000000000004
+      },
+      "gpt4o_mini": {
+        "name": "gpt4o_mini",
+        "input_tokens": 20784,
+        "output_tokens": 1042,
+        "turns_taken": 9,
+        "silenced": true,
+        "silence_reason": "budget",
+        "estimated_cost_usd": 0.0037427999999999997
+      },
+      "gemini_flash": {
+        "name": "gemini_flash",
+        "input_tokens": 17911,
+        "output_tokens": 2494,
+        "turns_taken": 8,
+        "silenced": true,
+        "silence_reason": "budget",
+        "estimated_cost_usd": 0.0116083
+      }
+    },
+    "total_input_tokens": 60582,
+    "total_output_tokens": 5673,
+    "estimated_cost_usd": 0.0479231
+  },
+  "session_log": "logs/validation/poem_memory_sequences/session_logs/experiment_A/run_1/session_20260903_180308.jsonl",
+  "memory_snapshot": "logs/validation/poem_memory_sequences/experiment_A/memory_snapshots/after_run_1",
+  "terminal_transcript": "logs/validation/poem_memory_sequences/experiment_A/terminal_transcripts/run_1.txt"
+}

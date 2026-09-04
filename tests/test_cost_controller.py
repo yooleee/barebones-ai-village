@@ -2,12 +2,12 @@
 # tests/test_cost_controller.py
 # -----------------------------------------------------------------------------
 # Tests for village/cost_controller.py.
-# Uses a minimal Config with real CostControls and Pricing values.
+# Uses a minimal Config with synthetic CostControls and Pricing values.
 # No mocking needed — CostController has no external dependencies.
 # =============================================================================
 
 import pytest
-from village.cost_controller import CostController, UsageReport
+from village.cost_controller import CostController, SilenceReason, UsageReport
 from village.config import Config, CostControls, Pricing, AgentConfig
 
 
@@ -25,13 +25,15 @@ def _make_config(per_agent_token_cap: int = 1000) -> Config:
         thinking_enabled=False,
         user_input_enabled=True,
     )
+    # Distinct synthetic prices prove the report uses its Config instead of a
+    # provider-name price table hidden in the display layer.
     pricing = Pricing(
-        claude_haiku_input=0.80,
-        claude_haiku_output=4.00,
-        gpt4o_mini_input=0.15,
-        gpt4o_mini_output=0.60,
-        gemini_flash_input=0.075,
-        gemini_flash_output=0.30,
+        claude_haiku_input=1.00,
+        claude_haiku_output=5.00,
+        gpt4o_mini_input=2.00,
+        gpt4o_mini_output=6.00,
+        gemini_flash_input=3.00,
+        gemini_flash_output=7.00,
     )
     # Agents dict is not used by CostController but Config requires it
     return Config(cost_controls=cost_controls, pricing=pricing, agents={})
@@ -41,7 +43,7 @@ AGENT_NAMES = ["haiku", "gpt4o_mini", "gemini_flash"]
 
 
 class TestBudgetRemaining:
-    """Tests for budget_remaining() — the gate before each agent turn."""
+    """Tests for budget_remaining() as the gate before each model call."""
 
     def test_new_agent_has_budget(self):
         """A freshly initialized agent should always have budget remaining."""
@@ -63,25 +65,31 @@ class TestBudgetRemaining:
     def test_silenced_agent_denied(self):
         """Once silenced, budget_remaining should return False even with tokens remaining."""
         cc = CostController(_make_config(per_agent_token_cap=1000), AGENT_NAMES)
-        cc._usage["haiku"].silenced = True
+        cc.silence("haiku")
         assert cc.budget_remaining("haiku") is False
+        assert cc.get_usage("haiku").silence_reason is SilenceReason.PROVIDER_ERROR
 
-    def test_unknown_agent_allowed(self):
-        """An agent name not in the tracker should not be silenced (fail open)."""
+    def test_unknown_agent_is_rejected(self):
+        """An unregistered identity must not bypass the budget gate."""
         cc = CostController(_make_config(), AGENT_NAMES)
-        # "unknown_agent" was never registered — budget_remaining should return True
-        assert cc.budget_remaining("unknown_agent") is True
+        with pytest.raises(ValueError, match="not registered"):
+            cc.budget_remaining("unknown_agent")
+
+    def test_agent_without_pricing_is_rejected_at_initialization(self):
+        """A configured identity cannot start if its model price is unknown."""
+        with pytest.raises(ValueError, match="No pricing configured"):
+            CostController(_make_config(), ["custom_agent"])
 
 
 class TestRecord:
-    """Tests for record() — token accounting after each turn."""
+    """Tests for record() after each successful model call."""
 
     def test_record_accumulates_tokens(self):
         """Multiple record() calls should sum correctly."""
         cc = CostController(_make_config(per_agent_token_cap=10000), AGENT_NAMES)
         cc.record("gpt4o_mini", input_tokens=100, output_tokens=50)
         cc.record("gpt4o_mini", input_tokens=200, output_tokens=75)
-        usage = cc._usage["gpt4o_mini"]
+        usage = cc.get_usage("gpt4o_mini")
         assert usage.input_tokens == 300
         assert usage.output_tokens == 125
         assert usage.turns_taken == 2
@@ -90,12 +98,24 @@ class TestRecord:
         """record() should set silenced=True when total exceeds the cap."""
         cc = CostController(_make_config(per_agent_token_cap=500), AGENT_NAMES)
         cc.record("gemini_flash", input_tokens=300, output_tokens=250)  # 550 > 500
-        assert cc._usage["gemini_flash"].silenced is True
+        assert cc.get_usage("gemini_flash").silenced is True
+        assert cc.get_usage("gemini_flash").silence_reason is SilenceReason.BUDGET
 
-    def test_record_unknown_agent_is_noop(self):
-        """Recording for an unknown agent should not raise — it silently does nothing."""
+    def test_record_unknown_agent_is_rejected(self):
+        """Usage for an unregistered identity must not disappear from reports."""
         cc = CostController(_make_config(), AGENT_NAMES)
-        cc.record("nonexistent", input_tokens=100, output_tokens=50)  # should not raise
+        with pytest.raises(ValueError, match="not registered"):
+            cc.record("nonexistent", input_tokens=100, output_tokens=50)
+
+    @pytest.mark.parametrize(
+        ("input_tokens", "output_tokens"),
+        [(-1, 0), (0, -1), (1.5, 0), (0, True)],
+    )
+    def test_record_rejects_invalid_token_counts(self, input_tokens, output_tokens):
+        """Malformed usage values should not corrupt cumulative accounting."""
+        cc = CostController(_make_config(), AGENT_NAMES)
+        with pytest.raises(ValueError, match="nonnegative integers"):
+            cc.record("haiku", input_tokens, output_tokens)
 
 
 class TestGetReport:
@@ -111,12 +131,19 @@ class TestGetReport:
         assert report.total_input_tokens  == 100 + 200 + 150
         assert report.total_output_tokens == 50  + 80  + 60
 
-    def test_report_cost_is_positive(self):
-        """Estimated cost should be > 0 after any token usage."""
+    def test_report_costs_are_exact_and_sum_per_agent(self):
+        """Per-agent and total costs should use the configured prices once."""
         cc = CostController(_make_config(per_agent_token_cap=10000), AGENT_NAMES)
-        cc.record("haiku", input_tokens=1000, output_tokens=500)
+        cc.record("haiku", input_tokens=1_000_000, output_tokens=1_000_000)
+        cc.record("gpt4o_mini", input_tokens=1_000_000, output_tokens=1_000_000)
+        cc.record("gemini_flash", input_tokens=1_000_000, output_tokens=1_000_000)
         report = cc.get_report()
-        assert report.estimated_cost_usd > 0.0
+        assert report.per_agent_cost_usd == {
+            "haiku": pytest.approx(6.00),
+            "gpt4o_mini": pytest.approx(8.00),
+            "gemini_flash": pytest.approx(10.00),
+        }
+        assert report.estimated_cost_usd == pytest.approx(24.00)
 
     def test_report_zero_cost_when_no_usage(self):
         """With no token usage, estimated cost should be exactly 0."""

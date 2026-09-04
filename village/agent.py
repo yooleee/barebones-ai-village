@@ -7,22 +7,61 @@
 #                  Adapter pattern — provider-specific details are isolated here.
 # Assumptions: API keys are already loaded into environment variables before
 #              any Agent is instantiated (handled by main.py via python-dotenv).
-# Dependencies: anthropic, openai, google-generativeai SDKs must be installed.
+# Dependencies: anthropic, openai, and google-genai SDKs must be installed.
 # =============================================================================
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
+import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+from uuid import uuid4
 
 import anthropic
 import openai
 from google import genai
 from google.genai import types as genai_types
 
-from village.config import AgentConfig
+from experiment.recorder import RunBundleRecorder, content_sha256
+from experiment.schema import EventType, JsonValue, ModelOperationPurpose
+from village.config import AgentConfig, Config
+from village.memory import select_context_references
+
+
+CostEstimator = Callable[[str, int, int], float]
+UsageRecorder = Callable[[str, int, int], None]
+TOOL_RESULT_RECORD_LIMIT = 8_000
+
+
+class ResponseFormat(str, Enum):
+    """Classify how faithfully a provider response followed the text protocol.
+
+    Why:
+        Normalized text is convenient for orchestration, but silently repairing a
+        malformed response destroys evidence needed for later reliability studies.
+        This status keeps that distinction observable in the session log.
+    """
+
+    STRUCTURED = "structured"
+    MESSAGE_ONLY = "message_only"
+    PLAIN = "plain"
+    RECOVERED = "recovered"
+    MALFORMED = "malformed"
+
+
+@dataclass(frozen=True)
+class ParsedModelText:
+    """Hold normalized response sections together with parsing provenance."""
+
+    thinking: str | None
+    message: str
+    response_format: ResponseFormat
+    raw_response: str | None = None
 
 
 @dataclass
@@ -37,6 +76,11 @@ class AgentResponse:
         input_tokens: Token count for the prompt sent to the model.
         output_tokens: Token count for the response received.
         model: Provider model ID string (e.g., "claude-haiku-4-5-20251001").
+        response_format: Classification of the provider's response envelope.
+        raw_response: Original provider text when parsing required recovery or
+                      the response was malformed. Otherwise None.
+        model_operation_ids: Provider-call IDs contributing to this response.
+        usage_accounted: Whether usage was already recorded per provider call.
 
     Why:
         A shared return type means ChatRoom never imports anthropic, openai, or
@@ -50,11 +94,129 @@ class AgentResponse:
     input_tokens: int
     output_tokens: int
     model: str
+    response_format: ResponseFormat = ResponseFormat.PLAIN
+    raw_response: str | None = None
+    model_operation_ids: list[str] = field(default_factory=list)
+    usage_accounted: bool = False
 
     @property
     def total_tokens(self) -> int:
         """Sum of input and output tokens for budget tracking."""
         return self.input_tokens + self.output_tokens
+
+
+_OPENING_MARKER_RE = re.compile(r"\[\s*(THINKING|MESSAGE)\s*\](?:\s*:)?", re.IGNORECASE)
+_CLOSING_MARKER_RE = re.compile(r"\[\s*/\s*(THINKING|MESSAGE)\s*\]", re.IGNORECASE)
+
+
+def _clean_section(text: str) -> str:
+    """Remove leaked protocol markers from a confidently identified section."""
+    return _CLOSING_MARKER_RE.sub("", text).strip()
+
+
+def _parse_model_text(
+    raw_text: str,
+    *,
+    thinking_expected: bool,
+) -> ParsedModelText:
+    """Parse response sections while preserving evidence of imperfect formatting.
+
+    Args:
+        raw_text: Full text returned by a model provider.
+        thinking_expected: Whether the system prompt requested both protocol sections.
+
+    Returns:
+        Normalized thinking and message text, a format classification, and the
+        original text when normalization or malformed handling must remain auditable.
+
+    Why:
+        Historical sessions contain case variants, optional colons, closing tags,
+        and one mistaken ``[/MESSAGE]`` separator. The parser recovers only splits
+        that are unambiguous. Ambiguous text remains intact as the message.
+    """
+    stripped = raw_text.strip()
+    markers = list(_OPENING_MARKER_RE.finditer(stripped))
+    thinking_markers = [m for m in markers if m.group(1).upper() == "THINKING"]
+    message_markers = [m for m in markers if m.group(1).upper() == "MESSAGE"]
+
+    if message_markers:
+        message_marker = message_markers[0]
+        prior_thinking = [m for m in thinking_markers if m.start() < message_marker.start()]
+
+        if prior_thinking:
+            thinking_marker = prior_thinking[0]
+            thinking = _clean_section(
+                stripped[thinking_marker.end():message_marker.start()]
+            )
+            message = _clean_section(stripped[message_marker.end():])
+            canonical = (
+                stripped.startswith("[THINKING]")
+                and thinking_marker.group(0) == "[THINKING]"
+                and message_marker.group(0) == "[MESSAGE]"
+                and len(thinking_markers) == 1
+                and len(message_markers) == 1
+                and not _CLOSING_MARKER_RE.search(stripped)
+            )
+            response_format = (
+                ResponseFormat.STRUCTURED if canonical else ResponseFormat.RECOVERED
+            )
+            return ParsedModelText(
+                thinking=thinking,
+                message=message,
+                response_format=response_format,
+                raw_response=None if canonical else stripped,
+            )
+
+        if len(message_markers) == 1 and not thinking_markers:
+            message = _clean_section(stripped[message_marker.end():])
+            canonical = (
+                stripped.startswith("[MESSAGE]")
+                and message_marker.group(0) == "[MESSAGE]"
+                and not _CLOSING_MARKER_RE.search(stripped)
+            )
+            response_format = (
+                ResponseFormat.MESSAGE_ONLY if canonical else ResponseFormat.RECOVERED
+            )
+            return ParsedModelText(
+                thinking=None,
+                message=message,
+                response_format=response_format,
+                raw_response=None if canonical else stripped,
+            )
+
+        return ParsedModelText(
+            thinking=None,
+            message=stripped,
+            response_format=ResponseFormat.MALFORMED,
+            raw_response=stripped,
+        )
+
+    # One historical response used [/MESSAGE] as the separator after [THINKING].
+    # Recover that exact shape because the intended boundary is unambiguous.
+    if len(thinking_markers) == 1:
+        thinking_marker = thinking_markers[0]
+        wrong_separator = re.search(r"\[\s*/\s*MESSAGE\s*\]", stripped, re.IGNORECASE)
+        if wrong_separator and wrong_separator.start() > thinking_marker.end():
+            return ParsedModelText(
+                thinking=_clean_section(
+                    stripped[thinking_marker.end():wrong_separator.start()]
+                ),
+                message=_clean_section(stripped[wrong_separator.end():]),
+                response_format=ResponseFormat.RECOVERED,
+                raw_response=stripped,
+            )
+
+    response_format = (
+        ResponseFormat.MALFORMED
+        if thinking_expected or markers or _CLOSING_MARKER_RE.search(stripped)
+        else ResponseFormat.PLAIN
+    )
+    return ParsedModelText(
+        thinking=None,
+        message=stripped,
+        response_format=response_format,
+        raw_response=stripped if response_format is ResponseFormat.MALFORMED else None,
+    )
 
 
 def _parse_thinking_and_message(raw_text: str) -> tuple[str | None, str]:
@@ -74,40 +236,36 @@ def _parse_thinking_and_message(raw_text: str) -> tuple[str | None, str]:
         close to the agent layer. ChatRoom should work at the semantic level
         (thinking, message) not the string-parsing level.
     """
-    # Match [THINKING] block — non-greedy so it stops at [MESSAGE]
-    thinking_match = re.search(r"\[THINKING\](.*?)\[MESSAGE\]", raw_text, re.DOTALL)
-    # Match [MESSAGE] block — everything after the marker
-    message_match = re.search(r"\[MESSAGE\](.*)", raw_text, re.DOTALL)
-
-    if thinking_match and message_match:
-        return thinking_match.group(1).strip(), message_match.group(1).strip()
-    else:
-        # Model didn't follow the format — treat the whole response as the message.
-        # This happens occasionally and is worth logging, but shouldn't crash the session.
-        return None, raw_text.strip()
+    parsed = _parse_model_text(raw_text, thinking_expected=True)
+    return parsed.thinking, parsed.message
 
 
 def _parse_complete_vote(message: str) -> bool:
     """
-    Check whether an agent's message contains a [COMPLETE] vote.
+    Check whether an agent ends its message with an explicit [COMPLETE] vote.
 
     Args:
         message: The agent's post-parsed message text (the content that goes
                  into shared history, not the raw response with [THINKING] etc.).
 
     Returns:
-        True if the message contains the [COMPLETE] tag; False otherwise.
+        True if the final nonempty line contains only the [COMPLETE] tag,
+        optionally wrapped in Markdown bold markers. False otherwise.
 
     Why:
-        This is the detection half of the structured stopping mechanism. Agents
-        include [COMPLETE] when they believe the session goal has been achieved.
-        We use a regex with word boundaries to avoid false positives on words
-        like "completed" or "incomplete". The tag is case-insensitive so agents
-        don't need to match exact casing.
+        A tag mentioned in quoted speech, status narration, or a condition is not
+        necessarily the generating agent's vote. Requiring one standalone final
+        line creates a deterministic protocol boundary without semantic guessing.
+        The tag is case-insensitive and may be bold because both variants occur in
+        provider responses.
     """
-    # \b ensures we match the exact tag, not substrings like "completed".
-    # re.IGNORECASE allows [complete], [Complete], [COMPLETE], etc.
-    return bool(re.search(r"\[COMPLETE\]", message, re.IGNORECASE))
+    return bool(
+        re.search(
+            r"(?:^|\n)[ \t]*(?:\*\*)?\[COMPLETE\](?:\*\*)?[ \t]*\Z",
+            message,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _collapse_consecutive_roles(history: list[dict]) -> list[dict]:
@@ -291,7 +449,8 @@ def _build_system_prompt(
     completion_instruction = (
         "\n\nCOMPLETION: If you believe the group has fully achieved the session goal — "
         "all key decisions made, nothing substantive left to resolve — "
-        "include [COMPLETE] at the end of your message. "
+        "write [COMPLETE] on its own final line. Do not use that tag anywhere "
+        "else in your message. "
         "All agents must include [COMPLETE] in the same round for the session to end early."
     )
 
@@ -315,6 +474,20 @@ def _build_system_prompt(
     )
 
 
+def get_prompt_template_hash() -> str:
+    """Return a content hash for the exact system-prompt builder source.
+
+    Returns:
+        SHA-256 identity for the current ``_build_system_prompt`` implementation.
+
+    Why:
+        A human version label is useful but can be forgotten during edits. Hashing
+        the actual function source makes prompt-template drift observable in each
+        run manifest.
+    """
+    return content_sha256(inspect.getsource(_build_system_prompt))
+
+
 class Agent(ABC):
     """
     Abstract base class for all provider-specific agent adapters.
@@ -322,6 +495,12 @@ class Agent(ABC):
     Args:
         config: AgentConfig dataclass with model, persona, color, etc.
         thinking_enabled: Whether to request [THINKING] blocks in responses.
+        user_input_enabled: Whether the prompt should describe an active user role.
+        web_search_enabled: Whether provider tool definitions should be available.
+        memory_history_window: Maximum prior sessions rendered into the prompt.
+        recorder: Optional durable event sink for provider and tool operations.
+        cost_estimator: Authoritative per-operation price calculator.
+        usage_recorder: Authoritative per-operation token accounting callback.
 
     Why:
         The abstract base enforces that every concrete subclass implements
@@ -335,16 +514,247 @@ class Agent(ABC):
         thinking_enabled: bool,
         user_input_enabled: bool = True,
         web_search_enabled: bool = False,
+        memory_history_window: int = 3,
+        recorder: RunBundleRecorder | None = None,
+        cost_estimator: CostEstimator | None = None,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
         self.config = config
         self.thinking_enabled = thinking_enabled
         self.user_input_enabled = user_input_enabled
         self.web_search_enabled = web_search_enabled
+        self.memory_history_window = memory_history_window
+        if recorder is not None and cost_estimator is None:
+            raise ValueError("A recorded agent requires a cost estimator.")
+        if recorder is not None and usage_recorder is None:
+            raise ValueError("A recorded agent requires a usage recorder.")
+        self._recorder = recorder
+        self._cost_estimator = cost_estimator
+        self._usage_recorder = usage_recorder
         # Expose frequently accessed fields directly to avoid config.config.name chains
         self.name = config.name
         self.display_name = config.display_name
         self.model = config.model
         self.color = config.color
+
+    def _start_model_operation(
+        self,
+        *,
+        purpose: ModelOperationPurpose,
+        retry_attempt: int,
+        input_messages: list[dict],
+        system_prompt: str,
+        memory_item_references: list[dict[str, JsonValue]],
+        parent_operation_id: str | None = None,
+    ) -> str:
+        """Record intent before a provider call and return its operation ID.
+
+        Args:
+            purpose: Lifecycle reason for this paid call.
+            retry_attempt: One-based ChatRoom attempt number.
+            input_messages: Canonical application-level messages for the call.
+            system_prompt: Exact locally generated system instruction.
+            memory_item_references: Exact stored items rendered in the prompt.
+            parent_operation_id: Initial call that requested a tool follow-up.
+
+        Returns:
+            A fresh operation UUID shared by start and terminal events.
+
+        Why:
+            Writing the start event before invoking the SDK is the fail-closed
+            boundary that prevents unrecorded paid calls.
+        """
+        operation_id = str(uuid4())
+        if self._recorder is not None:
+            tools = (
+                [
+                    {"name": "web_search", "version": "phase_2a"},
+                    {"name": "read_url", "version": "phase_2a"},
+                ]
+                if self.web_search_enabled
+                else []
+            )
+            self._recorder.record_event(
+                EventType.MODEL_OPERATION_STARTED,
+                {
+                    "purpose": purpose.value,
+                    "retry_attempt": retry_attempt,
+                    "provider": self.config.provider,
+                    "model_id": self.model,
+                    "input_messages": input_messages,
+                    "system_prompt": system_prompt,
+                    "system_prompt_hash": content_sha256(system_prompt),
+                    "memory_item_references": memory_item_references,
+                    "enabled_tools": tools,
+                    "parent_operation_id": parent_operation_id,
+                },
+                actor_id=self.name,
+                operation_id=operation_id,
+            )
+        return operation_id
+
+    def _call_provider(self, operation_id: str, call: Callable[[], Any]) -> Any:
+        """Execute one SDK call and record a safe failure if it raises.
+
+        Args:
+            operation_id: ID returned by ``_start_model_operation``.
+            call: Zero-argument function that performs the provider request.
+
+        Returns:
+            The provider SDK response object.
+
+        Why:
+            One shared exception boundary guarantees failed calls never receive
+            invented usage regardless of provider adapter.
+        """
+        try:
+            return call()
+        except Exception as exc:
+            if self._recorder is not None:
+                self._recorder.record_event(
+                    EventType.MODEL_OPERATION_FAILED,
+                    {
+                        "exception_category": type(exc).__name__,
+                        "safe_message": str(exc)[:500],
+                    },
+                    actor_id=self.name,
+                    operation_id=operation_id,
+                )
+            raise
+
+    def _finish_model_operation(
+        self,
+        operation_id: str,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        raw_text: str | None,
+        normalized_output: str | None,
+        response_format: str,
+        finish_metadata: dict[str, JsonValue],
+    ) -> None:
+        """Record authoritative usage and normalized output for a completed call.
+
+        Args:
+            operation_id: ID shared with the call's start event.
+            input_tokens: Provider-reported input usage.
+            output_tokens: Provider-reported output usage.
+            raw_text: Provider text when available.
+            normalized_output: Application-level output when one was produced.
+            response_format: Parser or tool-request classification.
+            finish_metadata: Bounded provider finish fields already available.
+
+        Returns:
+            None.
+
+        Why:
+            Per-call usage must be persisted before ChatRoom aggregates the
+            response for its existing accounting path.
+        """
+        if self._recorder is None and self._usage_recorder is None:
+            return
+        estimated_cost = (
+            self._cost_estimator(self.name, input_tokens, output_tokens)
+            if self._cost_estimator is not None
+            else None
+        )
+        recording_error: Exception | None = None
+        try:
+            if self._recorder is not None:
+                self._recorder.record_event(
+                    EventType.MODEL_OPERATION_FINISHED,
+                    {
+                        "provider": self.config.provider,
+                        "model_id": self.model,
+                        "raw_text": raw_text,
+                        "normalized_output": normalized_output,
+                        "response_format": response_format,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "estimated_cost_usd": estimated_cost,
+                        "pricing_snapshot_reference": "manifest.pricing",
+                        "finish_metadata": finish_metadata,
+                    },
+                    actor_id=self.name,
+                    operation_id=operation_id,
+                )
+        except Exception as exc:
+            recording_error = exc
+
+        # The provider call has already happened. Account for its real usage even
+        # when persisting the terminal event failed, then preserve that failure.
+        if self._usage_recorder is not None:
+            self._usage_recorder(self.name, input_tokens, output_tokens)
+        if recording_error is not None:
+            raise recording_error
+
+    def _execute_tool_operation(
+        self,
+        *,
+        tool_name: str,
+        arguments: dict[str, JsonValue],
+        requested_by_operation_id: str,
+        execute: Callable[[str, dict], str],
+    ) -> str:
+        """Execute one current tool call with bounded observable records.
+
+        Args:
+            tool_name: Validated provider-requested tool name.
+            arguments: Parsed JSON arguments supplied to the tool.
+            requested_by_operation_id: Model call that requested this tool.
+            execute: Current tool dispatcher.
+
+        Returns:
+            Full local tool result passed to the follow-up model call.
+
+        Why:
+            The model needs the full local result, while the durable event uses
+            a bounded excerpt plus a full-result hash to control record growth.
+        """
+        operation_id = str(uuid4())
+        if self._recorder is not None:
+            self._recorder.record_event(
+                EventType.TOOL_OPERATION_STARTED,
+                {
+                    "tool_name": tool_name,
+                    "arguments": arguments,
+                    "requested_by_operation_id": requested_by_operation_id,
+                },
+                actor_id=self.name,
+                operation_id=operation_id,
+            )
+        started = time.perf_counter()
+        try:
+            result = execute(tool_name, arguments)
+        except Exception as exc:
+            if self._recorder is not None:
+                self._recorder.record_event(
+                    EventType.TOOL_OPERATION_FAILED,
+                    {
+                        "tool_name": tool_name,
+                        "exception_category": type(exc).__name__,
+                        "safe_message": str(exc)[:500],
+                        "latency_seconds": time.perf_counter() - started,
+                    },
+                    actor_id=self.name,
+                    operation_id=operation_id,
+                )
+            raise
+        if self._recorder is not None:
+            self._recorder.record_event(
+                EventType.TOOL_OPERATION_FINISHED,
+                {
+                    "tool_name": tool_name,
+                    "result_text": result[:TOOL_RESULT_RECORD_LIMIT],
+                    "result_sha256": content_sha256(result),
+                    "result_truncated": len(result) > TOOL_RESULT_RECORD_LIMIT,
+                    "latency_seconds": time.perf_counter() - started,
+                    "requested_by_operation_id": requested_by_operation_id,
+                },
+                actor_id=self.name,
+                operation_id=operation_id,
+            )
+        return result
 
     @abstractmethod
     def generate(
@@ -353,6 +763,8 @@ class Agent(ABC):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+        retry_attempt: int = 1,
     ) -> AgentResponse:
         """
         Generate a response given the current conversation history and context.
@@ -363,6 +775,8 @@ class Agent(ABC):
             goal: Current user-set goal string.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            purpose: Lifecycle reason for the provider call.
+            retry_attempt: One-based attempt number for the logical operation.
 
         Returns:
             AgentResponse with thinking, message, token counts, and model ID.
@@ -397,6 +811,7 @@ class Agent(ABC):
             thinking_enabled=self.thinking_enabled,
             user_input_enabled=self.user_input_enabled,
             web_search_enabled=self.web_search_enabled,
+            memory_history_window=self.memory_history_window,
         )
 
 
@@ -420,8 +835,21 @@ class ClaudeAgent(Agent):
         thinking_enabled: bool,
         user_input_enabled: bool = True,
         web_search_enabled: bool = False,
+        memory_history_window: int = 3,
+        recorder: RunBundleRecorder | None = None,
+        cost_estimator: CostEstimator | None = None,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
+        super().__init__(
+            config,
+            thinking_enabled,
+            user_input_enabled,
+            web_search_enabled,
+            memory_history_window,
+            recorder,
+            cost_estimator,
+            usage_recorder,
+        )
         # anthropic.Anthropic() reads ANTHROPIC_API_KEY from the environment automatically
         self._client = anthropic.Anthropic()
 
@@ -431,6 +859,8 @@ class ClaudeAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+        retry_attempt: int = 1,
     ) -> AgentResponse:
         """
         Call the Anthropic Messages API and return a standardized AgentResponse.
@@ -444,6 +874,8 @@ class ClaudeAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            purpose: Lifecycle reason for the provider call.
+            retry_attempt: One-based attempt number for the logical operation.
 
         Returns:
             AgentResponse parsed from the Anthropic API response.
@@ -456,6 +888,12 @@ class ClaudeAgent(Agent):
         from village.tools import ANTHROPIC_TOOLS, _execute_tool
 
         system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        memory_references = select_context_references(
+            self.name,
+            personal_memory,
+            shared_memory,
+            window=self.memory_history_window,
+        )
 
         # Only pass tools when feature is enabled — invisible otherwise
         api_kwargs: dict = {
@@ -467,7 +905,19 @@ class ClaudeAgent(Agent):
         if self.web_search_enabled:
             api_kwargs["tools"] = ANTHROPIC_TOOLS
 
-        response = self._client.messages.create(**api_kwargs)
+        operation_ids: list[str] = []
+        operation_id = self._start_model_operation(
+            purpose=purpose,
+            retry_attempt=retry_attempt,
+            input_messages=history,
+            system_prompt=system_prompt,
+            memory_item_references=memory_references,
+        )
+        operation_ids.append(operation_id)
+        response = self._call_provider(
+            operation_id,
+            lambda: self._client.messages.create(**api_kwargs),
+        )
 
         # Track cumulative tokens across potential tool-use round trips
         input_tokens = response.usage.input_tokens
@@ -482,11 +932,32 @@ class ClaudeAgent(Agent):
                 (b for b in response.content if b.type == "tool_use"), None
             )
             if tool_block:
+                self._finish_model_operation(
+                    operation_id,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    raw_text=None,
+                    normalized_output=None,
+                    response_format="tool_request",
+                    finish_metadata={
+                        "stop_reason": str(response.stop_reason),
+                        "tool_name": tool_block.name,
+                    },
+                )
                 from village.display import show_tool_use
-                # Display the tool call so the user can see what the agent is doing
-                tool_query = tool_block.input.get("query") or tool_block.input.get("url", "")
-                show_tool_use(self.display_name, self.color, tool_block.name, tool_query)
-                tool_result = _execute_tool(tool_block.name, tool_block.input)
+                # Display only after the completed paid call has a terminal event.
+                tool_query = tool_block.input.get("query") or tool_block.input.get(
+                    "url", ""
+                )
+                show_tool_use(
+                    self.display_name, self.color, tool_block.name, tool_query
+                )
+                tool_result = self._execute_tool_operation(
+                    tool_name=tool_block.name,
+                    arguments=dict(tool_block.input),
+                    requested_by_operation_id=operation_id,
+                    execute=_execute_tool,
+                )
 
                 # Build the follow-up messages:
                 # 1. The assistant's response (including the tool_use block)
@@ -509,30 +980,76 @@ class ClaudeAgent(Agent):
                 # history now contains tool_use blocks. Anthropic rejects
                 # the request if tools definition is missing when tool_use
                 # blocks are present in the conversation.
-                response2 = self._client.messages.create(
-                    model=self.model,
-                    max_tokens=1024,
-                    system=system_prompt,
-                    messages=followup_messages,
-                    tools=ANTHROPIC_TOOLS,
+                followup_operation_id = self._start_model_operation(
+                    purpose=ModelOperationPurpose.TOOL_FOLLOWUP,
+                    retry_attempt=retry_attempt,
+                    input_messages=list(history)
+                    + [
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_request": {
+                                "name": tool_block.name,
+                                "arguments": dict(tool_block.input),
+                            },
+                        },
+                        {
+                            "role": "tool",
+                            "name": tool_block.name,
+                            "content": tool_result,
+                        },
+                    ],
+                    system_prompt=system_prompt,
+                    memory_item_references=memory_references,
+                    parent_operation_id=operation_id,
+                )
+                operation_ids.append(followup_operation_id)
+                response2 = self._call_provider(
+                    followup_operation_id,
+                    lambda: self._client.messages.create(
+                        model=self.model,
+                        max_tokens=1024,
+                        system=system_prompt,
+                        messages=followup_messages,
+                        tools=ANTHROPIC_TOOLS,
+                    ),
                 )
 
                 input_tokens += response2.usage.input_tokens
                 output_tokens += response2.usage.output_tokens
                 response = response2
+                operation_id = followup_operation_id
 
         # Extract text from the final response
         raw_text = next(
             (b.text for b in response.content if hasattr(b, "text")), ""
         )
 
-        thinking, message = _parse_thinking_and_message(raw_text)
+        parsed = _parse_model_text(
+            raw_text,
+            thinking_expected=self.thinking_enabled,
+        )
+        final_input_tokens = response.usage.input_tokens
+        final_output_tokens = response.usage.output_tokens
+        self._finish_model_operation(
+            operation_id,
+            input_tokens=final_input_tokens,
+            output_tokens=final_output_tokens,
+            raw_text=raw_text,
+            normalized_output=parsed.message,
+            response_format=parsed.response_format.value,
+            finish_metadata={"stop_reason": str(response.stop_reason)},
+        )
         return AgentResponse(
-            thinking=thinking,
-            message=message,
+            thinking=parsed.thinking,
+            message=parsed.message,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             model=self.model,
+            response_format=parsed.response_format,
+            raw_response=parsed.raw_response,
+            model_operation_ids=operation_ids,
+            usage_accounted=self._usage_recorder is not None,
         )
 
 
@@ -552,8 +1069,21 @@ class OpenAIAgent(Agent):
         thinking_enabled: bool,
         user_input_enabled: bool = True,
         web_search_enabled: bool = False,
+        memory_history_window: int = 3,
+        recorder: RunBundleRecorder | None = None,
+        cost_estimator: CostEstimator | None = None,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
+        super().__init__(
+            config,
+            thinking_enabled,
+            user_input_enabled,
+            web_search_enabled,
+            memory_history_window,
+            recorder,
+            cost_estimator,
+            usage_recorder,
+        )
         # openai.OpenAI() reads OPENAI_API_KEY from the environment automatically
         self._client = openai.OpenAI()
 
@@ -563,6 +1093,8 @@ class OpenAIAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+        retry_attempt: int = 1,
     ) -> AgentResponse:
         """
         Call the OpenAI Chat Completions API and return a standardized AgentResponse.
@@ -576,6 +1108,8 @@ class OpenAIAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            purpose: Lifecycle reason for the provider call.
+            retry_attempt: One-based attempt number for the logical operation.
 
         Returns:
             AgentResponse parsed from the OpenAI API response.
@@ -590,6 +1124,12 @@ class OpenAIAgent(Agent):
         from village.tools import OPENAI_TOOLS, _execute_tool
 
         system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        memory_references = select_context_references(
+            self.name,
+            personal_memory,
+            shared_memory,
+            window=self.memory_history_window,
+        )
 
         # Prepend system message; don't mutate the original history list
         messages = [{"role": "system", "content": system_prompt}] + history
@@ -602,7 +1142,19 @@ class OpenAIAgent(Agent):
         if self.web_search_enabled:
             api_kwargs["tools"] = OPENAI_TOOLS
 
-        response = self._client.chat.completions.create(**api_kwargs)
+        operation_ids: list[str] = []
+        operation_id = self._start_model_operation(
+            purpose=purpose,
+            retry_attempt=retry_attempt,
+            input_messages=history,
+            system_prompt=system_prompt,
+            memory_item_references=memory_references,
+        )
+        operation_ids.append(operation_id)
+        response = self._call_provider(
+            operation_id,
+            lambda: self._client.chat.completions.create(**api_kwargs),
+        )
 
         input_tokens = response.usage.prompt_tokens
         output_tokens = response.usage.completion_tokens
@@ -613,11 +1165,33 @@ class OpenAIAgent(Agent):
         choice = response.choices[0]
         if choice.finish_reason == "tool_calls" and choice.message.tool_calls:
             tool_call = choice.message.tool_calls[0]  # single-step: first call only
+            self._finish_model_operation(
+                operation_id,
+                input_tokens=response.usage.prompt_tokens,
+                output_tokens=response.usage.completion_tokens,
+                raw_text=choice.message.content,
+                normalized_output=None,
+                response_format="tool_request",
+                finish_metadata={
+                    "finish_reason": str(choice.finish_reason),
+                    "tool_name": tool_call.function.name,
+                },
+            )
             tool_args = _json.loads(tool_call.function.arguments)
             from village.display import show_tool_use
             tool_query = tool_args.get("query") or tool_args.get("url", "")
-            show_tool_use(self.display_name, self.color, tool_call.function.name, tool_query)
-            tool_result = _execute_tool(tool_call.function.name, tool_args)
+            show_tool_use(
+                self.display_name,
+                self.color,
+                tool_call.function.name,
+                tool_query,
+            )
+            tool_result = self._execute_tool_operation(
+                tool_name=tool_call.function.name,
+                arguments=tool_args,
+                requested_by_operation_id=operation_id,
+                execute=_execute_tool,
+            )
 
             # Build follow-up messages with the assistant's tool call and the result
             followup_messages = messages + [
@@ -629,26 +1203,71 @@ class OpenAIAgent(Agent):
                 },
             ]
 
-            response2 = self._client.chat.completions.create(
-                model=self.model,
-                messages=followup_messages,
-                max_tokens=1024,
-                tools=OPENAI_TOOLS,
+            followup_operation_id = self._start_model_operation(
+                purpose=ModelOperationPurpose.TOOL_FOLLOWUP,
+                retry_attempt=retry_attempt,
+                input_messages=list(history)
+                + [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_request": {
+                            "name": tool_call.function.name,
+                            "arguments": tool_args,
+                        },
+                    },
+                    {
+                        "role": "tool",
+                        "name": tool_call.function.name,
+                        "content": tool_result,
+                    },
+                ],
+                system_prompt=system_prompt,
+                memory_item_references=memory_references,
+                parent_operation_id=operation_id,
+            )
+            operation_ids.append(followup_operation_id)
+            response2 = self._call_provider(
+                followup_operation_id,
+                lambda: self._client.chat.completions.create(
+                    model=self.model,
+                    messages=followup_messages,
+                    max_tokens=1024,
+                    tools=OPENAI_TOOLS,
+                ),
             )
 
             input_tokens += response2.usage.prompt_tokens
             output_tokens += response2.usage.completion_tokens
+            response = response2
             choice = response2.choices[0]
+            operation_id = followup_operation_id
 
         raw_text = choice.message.content or ""
 
-        thinking, message = _parse_thinking_and_message(raw_text)
+        parsed = _parse_model_text(
+            raw_text,
+            thinking_expected=self.thinking_enabled,
+        )
+        self._finish_model_operation(
+            operation_id,
+            input_tokens=response.usage.prompt_tokens,
+            output_tokens=response.usage.completion_tokens,
+            raw_text=raw_text,
+            normalized_output=parsed.message,
+            response_format=parsed.response_format.value,
+            finish_metadata={"finish_reason": str(choice.finish_reason)},
+        )
         return AgentResponse(
-            thinking=thinking,
-            message=message,
+            thinking=parsed.thinking,
+            message=parsed.message,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             model=self.model,
+            response_format=parsed.response_format,
+            raw_response=parsed.raw_response,
+            model_operation_ids=operation_ids,
+            usage_accounted=self._usage_recorder is not None,
         )
 
 
@@ -702,13 +1321,46 @@ def _build_gemini_diagnostic(response, contents_sent: list) -> str:
         # content may be a genai_types.Content or a dict depending on construction
         if hasattr(content, "role"):
             role = content.role
-            text_len = sum(len(p.text) for p in content.parts if hasattr(p, "text") and p.text)
+            parts = getattr(content, "parts", None) or []
+            text_len = sum(
+                len(part.text)
+                for part in parts
+                if hasattr(part, "text") and part.text
+            )
         else:
             role = content.get("role", "?")
             text_len = len(content.get("content", ""))
         lines.append(f"    [{i}] role={role}, text_length={text_len}")
 
     return "\n".join(lines)
+
+
+def _gemini_usage_counts(usage_metadata) -> tuple[int, int]:
+    """Map Gemini's usage fields into billable input and output totals.
+
+    Args:
+        usage_metadata: Gemini response usage metadata, or None.
+
+    Returns:
+        Tuple of (input_tokens, output_tokens). Tool-use prompt tokens count as
+        input. Native thinking tokens count as output because Gemini 2.5 pricing
+        includes them in the output rate.
+
+    Why:
+        ``candidates_token_count`` excludes native thinking tokens. Counting only
+        that field can therefore understate both budget use and estimated cost.
+    """
+    if usage_metadata is None:
+        return 0, 0
+
+    def count(field: str) -> int:
+        value = getattr(usage_metadata, field, None)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    return (
+        count("prompt_token_count") + count("tool_use_prompt_token_count"),
+        count("candidates_token_count") + count("thoughts_token_count"),
+    )
 
 
 class GeminiAgent(Agent):
@@ -728,8 +1380,21 @@ class GeminiAgent(Agent):
         thinking_enabled: bool,
         user_input_enabled: bool = True,
         web_search_enabled: bool = False,
+        memory_history_window: int = 3,
+        recorder: RunBundleRecorder | None = None,
+        cost_estimator: CostEstimator | None = None,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
-        super().__init__(config, thinking_enabled, user_input_enabled, web_search_enabled)
+        super().__init__(
+            config,
+            thinking_enabled,
+            user_input_enabled,
+            web_search_enabled,
+            memory_history_window,
+            recorder,
+            cost_estimator,
+            usage_recorder,
+        )
         # google-genai SDK uses a Client object (unlike the old genai.configure() global).
         # The Client reads GOOGLE_API_KEY from the environment automatically.
         self._client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
@@ -740,6 +1405,8 @@ class GeminiAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+        retry_attempt: int = 1,
     ) -> AgentResponse:
         """
         Call the Google Generative AI API and return a standardized AgentResponse.
@@ -754,6 +1421,8 @@ class GeminiAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            purpose: Lifecycle reason for the provider call.
+            retry_attempt: One-based attempt number for the logical operation.
 
         Returns:
             AgentResponse parsed from the Gemini API response.
@@ -767,6 +1436,12 @@ class GeminiAgent(Agent):
         from village.tools import _execute_tool
 
         system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        memory_references = select_context_references(
+            self.name,
+            personal_memory,
+            shared_memory,
+            window=self.memory_history_window,
+        )
 
         # Gemini enforces strict role alternation (user/model must alternate).
         # Our shared history has 3 consecutive "assistant" messages per round
@@ -831,22 +1506,36 @@ class GeminiAgent(Agent):
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
 
-        response = self._client.models.generate_content(
-            model=self.model,
-            contents=gemini_contents,
-            config=genai_types.GenerateContentConfig(**config_kwargs),
+        operation_ids: list[str] = []
+        operation_id = self._start_model_operation(
+            purpose=purpose,
+            retry_attempt=retry_attempt,
+            input_messages=collapsed,
+            system_prompt=system_prompt,
+            memory_item_references=memory_references,
+        )
+        operation_ids.append(operation_id)
+        response = self._call_provider(
+            operation_id,
+            lambda: self._client.models.generate_content(
+                model=self.model,
+                contents=gemini_contents,
+                config=genai_types.GenerateContentConfig(**config_kwargs),
+            ),
         )
 
         # Track cumulative tokens
-        input_tokens = response.usage_metadata.prompt_token_count or 0
-        output_tokens = response.usage_metadata.candidates_token_count or 0
+        input_tokens, output_tokens = _gemini_usage_counts(response.usage_metadata)
 
         # --- Single-step tool-use loop ---
         # Check if the response contains a function_call part
         has_function_call = False
         function_call_part = None
         if response.candidates and response.candidates[0].content:
-            for part in response.candidates[0].content.parts:
+            # Gemini can return a candidate whose ``parts`` field is None when
+            # thinking consumes the output budget. Treat that as an empty
+            # response below instead of raising before usage is recorded.
+            for part in response.candidates[0].content.parts or []:
                 if hasattr(part, "function_call") and part.function_call:
                     has_function_call = True
                     function_call_part = part.function_call
@@ -854,11 +1543,27 @@ class GeminiAgent(Agent):
 
         if has_function_call and function_call_part:
             tool_name = function_call_part.name
-            tool_args = dict(function_call_part.args) if function_call_part.args else {}
+            self._finish_model_operation(
+                operation_id,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                raw_text=response.text,
+                normalized_output=None,
+                response_format="tool_request",
+                finish_metadata={"tool_name": tool_name},
+            )
+            tool_args = (
+                dict(function_call_part.args) if function_call_part.args else {}
+            )
             from village.display import show_tool_use
             tool_query = tool_args.get("query") or tool_args.get("url", "")
             show_tool_use(self.display_name, self.color, tool_name, tool_query)
-            tool_result = _execute_tool(tool_name, tool_args)
+            tool_result = self._execute_tool_operation(
+                tool_name=tool_name,
+                arguments=tool_args,
+                requested_by_operation_id=operation_id,
+                execute=_execute_tool,
+            )
 
             # Append the model's function call and the function response to contents.
             # These bypass _collapse_consecutive_roles because they already follow
@@ -874,63 +1579,158 @@ class GeminiAgent(Agent):
                 )
             )
 
-            response2 = self._client.models.generate_content(
-                model=self.model,
-                contents=gemini_contents,
-                config=genai_types.GenerateContentConfig(**config_kwargs),
+            followup_operation_id = self._start_model_operation(
+                purpose=ModelOperationPurpose.TOOL_FOLLOWUP,
+                retry_attempt=retry_attempt,
+                input_messages=list(collapsed)
+                + [
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_request": {
+                            "name": tool_name,
+                            "arguments": tool_args,
+                        },
+                    },
+                    {
+                        "role": "tool",
+                        "name": tool_name,
+                        "content": tool_result,
+                    },
+                ],
+                system_prompt=system_prompt,
+                memory_item_references=memory_references,
+                parent_operation_id=operation_id,
+            )
+            operation_ids.append(followup_operation_id)
+            response2 = self._call_provider(
+                followup_operation_id,
+                lambda: self._client.models.generate_content(
+                    model=self.model,
+                    contents=gemini_contents,
+                    config=genai_types.GenerateContentConfig(**config_kwargs),
+                ),
             )
 
-            input_tokens += response2.usage_metadata.prompt_token_count or 0
-            output_tokens += response2.usage_metadata.candidates_token_count or 0
+            followup_input, followup_output = _gemini_usage_counts(
+                response2.usage_metadata
+            )
+            input_tokens += followup_input
+            output_tokens += followup_output
             response = response2
+            operation_id = followup_operation_id
 
-        raw_text = response.text
+        try:
+            raw_text = response.text
+        except (AttributeError, TypeError, ValueError):
+            # The google-genai ``text`` property itself iterates content parts.
+            # Empty-part responses therefore need the same malformed-output path
+            # as an explicit None result.
+            raw_text = None
+        if not isinstance(raw_text, str):
+            raw_text = None
 
         # response.text is None when Gemini returns an empty or blocked response.
         if raw_text is None:
+            final_input, final_output = _gemini_usage_counts(response.usage_metadata)
+            self._finish_model_operation(
+                operation_id,
+                input_tokens=final_input,
+                output_tokens=final_output,
+                raw_text=None,
+                normalized_output=None,
+                response_format=ResponseFormat.MALFORMED.value,
+                finish_metadata={"empty_text": True},
+            )
             diag = _build_gemini_diagnostic(response, gemini_contents)
             raise ValueError(
                 f"Gemini returned no text content.\n{diag}"
             )
 
-        thinking, message = _parse_thinking_and_message(raw_text)
+        parsed = _parse_model_text(
+            raw_text,
+            thinking_expected=self.thinking_enabled,
+        )
+        final_input, final_output = _gemini_usage_counts(response.usage_metadata)
+        self._finish_model_operation(
+            operation_id,
+            input_tokens=final_input,
+            output_tokens=final_output,
+            raw_text=raw_text,
+            normalized_output=parsed.message,
+            response_format=parsed.response_format.value,
+            finish_metadata={"empty_text": False},
+        )
         return AgentResponse(
-            thinking=thinking,
-            message=message,
+            thinking=parsed.thinking,
+            message=parsed.message,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             model=self.model,
+            response_format=parsed.response_format,
+            raw_response=parsed.raw_response,
+            model_operation_ids=operation_ids,
+            usage_accounted=self._usage_recorder is not None,
         )
 
 
+PROVIDER_ADAPTERS: dict[str, type[Agent]] = {
+    "anthropic": ClaudeAgent,
+    "openai": OpenAIAgent,
+    "google": GeminiAgent,
+}
+
+
 def build_agents(
-    config,
-    thinking_enabled: bool,
-    user_input_enabled: bool = True,
-    web_search_enabled: bool = False,
+    config: Config,
+    recorder: RunBundleRecorder | None = None,
+    cost_estimator: CostEstimator | None = None,
+    usage_recorder: UsageRecorder | None = None,
 ) -> list[Agent]:
     """
-    Construct all three provider agents from the loaded Config.
+    Construct the enabled provider agents in configuration order.
 
     Args:
         config: The top-level Config dataclass (from village/config.py).
-        thinking_enabled: Whether to request chain-of-thought blocks.
-        user_input_enabled: Whether the user can send messages. Passed into each
-                            agent's system prompt so the USER ROLE instruction
-                            matches the actual session mode.
-        web_search_enabled: Whether agents can use web_search and read_url tools.
-                            When False, no tools are passed to any provider API.
+        recorder: Optional durable sink created before provider construction.
+        cost_estimator: CostController callback for per-operation prices.
+        usage_recorder: CostController callback for per-operation token totals.
 
     Returns:
-        List of Agent subclass instances in round-robin order: [haiku, gpt4o_mini, gemini_flash].
+        Enabled Agent instances in YAML declaration order, which defines turn order.
 
     Why:
-        Centralizing agent construction here (rather than in main.py) keeps main.py
-        thin. The order of the returned list defines turn order in the session.
+        A provider registry removes identity-specific construction while retaining the
+        explicit adapter boundary. Skipping disabled entries before construction means
+        their API clients and credentials are not required for the session.
     """
-    agent_configs = config.agents
-    return [
-        ClaudeAgent(agent_configs["haiku"], thinking_enabled, user_input_enabled, web_search_enabled),
-        OpenAIAgent(agent_configs["gpt4o_mini"], thinking_enabled, user_input_enabled, web_search_enabled),
-        GeminiAgent(agent_configs["gemini_flash"], thinking_enabled, user_input_enabled, web_search_enabled),
-    ]
+    controls = config.cost_controls
+    agents: list[Agent] = []
+
+    for agent_config in config.agents.values():
+        if not agent_config.enabled:
+            continue
+
+        try:
+            adapter = PROVIDER_ADAPTERS[agent_config.provider]
+        except KeyError as exc:
+            raise ValueError(
+                f"No adapter registered for provider '{agent_config.provider}'."
+            ) from exc
+
+        adapter_kwargs = {
+            "thinking_enabled": controls.thinking_enabled,
+            "user_input_enabled": controls.user_input_enabled,
+            "web_search_enabled": controls.web_search_enabled,
+            "memory_history_window": controls.memory_history_window,
+        }
+        if recorder is not None:
+            adapter_kwargs["recorder"] = recorder
+            adapter_kwargs["cost_estimator"] = cost_estimator
+            adapter_kwargs["usage_recorder"] = usage_recorder
+        agents.append(adapter(agent_config, **adapter_kwargs))
+
+    if not agents:
+        raise ValueError("Cannot build a village with no enabled agents.")
+
+    return agents

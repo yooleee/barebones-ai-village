@@ -9,25 +9,42 @@
 cost_controls:
   max_turns_per_session: 10         # Full rounds (each = 3 agent turns + 1 user turn)
   inter_turn_delay_seconds: 1.5     # Sleep between agent turns (rate limit buffer)
-  per_agent_token_cap: 20000        # Max total tokens per agent per session
+  per_agent_token_cap: 20000        # Soft pre-call cap across conversation and shutdown calls
   thinking_enabled: true            # Set false to skip [THINKING] block and save ~30% tokens
   user_input_enabled: false          # Set false to run fully autonomous sessions without user prompts
   memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section
   web_search_enabled: false          # Set true to give agents web_search and read_url tools (requires TAVILY_API_KEY)
   log_phase: "phase_2a"             # Subdirectory under logs/ for this phase's session logs
 
-# Per-million-token prices (USD). Used for cost estimates at session end.
-# Update these if provider pricing changes — they are NOT fetched live.
+# Standard synchronous text prices per million tokens (USD), verified 2026-09-03.
+# See PRICING.md for official sources, refresh procedure, and estimate limitations.
 pricing:
   claude_haiku_input: 1.00          # claude-haiku-4-5 input price per 1M tokens
   claude_haiku_output: 5.00         # claude-haiku-4-5 output price per 1M tokens
   gpt4o_mini_input: 0.15            # gpt-4o-mini input price per 1M tokens
   gpt4o_mini_output: 0.60           # gpt-4o-mini output price per 1M tokens
-  gemini_flash_input: 0.30          # gemini-2.5-flash input price per 1M tokens (verify in AI Studio)
-  gemini_flash_output: 2.50         # gemini-2.5-flash output price per 1M tokens (verify in AI Studio)
+  gemini_flash_input: 0.30          # gemini-2.5-flash text input price per 1M tokens
+  gemini_flash_output: 2.50         # gemini-2.5-flash output price, including native thinking tokens
+
+# Phase 2 run identity and provenance. These values describe this interactive
+# entry point and current memory condition. Each invocation receives fresh run,
+# task-instance, and trial UUIDs.
+experiment:
+  run_root: "data/runs"
+  experiment_id: null
+  task_definition_id: "interactive-session-v1"
+  condition_id: "phase2a-structured-memory"
+  task_semantic: "produce_new"
+  prior_references: []
+  memory_policy_name: "phase2a-structured"
+  memory_policy_version: "1.0"
+  pricing_verification_date: "2026-09-03"
+  prompt_template_version: "1.0"
 
 agents:
   haiku:
+    provider: "anthropic"             # Selects the provider adapter
+    enabled: true                      # Enabled agents will run in YAML declaration order
     model: "claude-haiku-4-5-20251001"
     display_name: "Haiku"
     color: "cyan"                   # rich terminal color for this agent's panel
@@ -42,6 +59,8 @@ agents:
       Keep your messages under 150 words.
 
   gpt4o_mini:
+    provider: "openai"
+    enabled: true
     model: "gpt-4o-mini"
     display_name: "Mini"
     color: "green"
@@ -54,6 +73,8 @@ agents:
       group can agree on here and now. Keep your messages under 150 words.
 
   gemini_flash:
+    provider: "google"
+    enabled: true
     model: "gemini-2.5-flash"
     display_name: "Flash"
     color: "yellow"

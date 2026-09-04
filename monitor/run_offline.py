@@ -23,34 +23,41 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from experiment.legacy import CompatibleRun, load_compatible_run
+from experiment.schema import ArtifactDisposition
 from monitor.detectors.structural import run_all
-from monitor.loader import TurnEntry, load_session, session_id_from_path
+from monitor.loader import TurnEntry, session_id_from_path, turn_entries_from_run
 from monitor.records import AgentMeta, Detection, SessionMeta
 
 # Input log directories and output roots, relative to the project root.
-LOG_DIRS = [Path("logs/phase_1"), Path("logs/phase_2a")]
+LOG_DIRS = [Path("logs")]
+RUN_BUNDLE_ROOTS = [Path("data/runs")]
 OUT_DETECTIONS = Path("monitor_output/detections")
 OUT_META = Path("monitor_output/sessions_meta")
 
 
-def build_session_meta(entries: list[TurnEntry], session_id: str) -> SessionMeta:
+def build_session_meta(
+    entries: list[TurnEntry],
+    session_id: str,
+    source: CompatibleRun | None = None,
+) -> SessionMeta:
     """
     Derive a session metadata record from a loaded log.
 
     Args:
         entries: Loaded session turns, in file order.
         session_id: The session id (filename stem).
+        source: Optional compatibility view carrying recorded experiment facts.
 
     Returns:
-        A SessionMeta populated with what the existing logs support; deferred
-        fields keep their trivial defaults.
+        A SessionMeta populated only with facts supported by the source.
 
     Why:
         Only fields the current logs actually carry are derived. The agent roster
         is the distinct (agent, model) pairs in first-seen order, which is the
         roster that actually participated. rounds_total and turns_total are
-        computed so sessions are comparable later. run_mode is "collaborative" —
-        the only mode the current system supports (STEP2_SCOPE.md 4.4).
+        computed so sessions are comparable later. Unsupported historical task,
+        run-mode, artifact, and evaluation fields remain None.
     """
     # Distinct (agent, model) pairs in first-seen order. dict preserves insertion
     # order, so this both de-duplicates and keeps the round-robin order.
@@ -60,14 +67,35 @@ def build_session_meta(entries: list[TurnEntry], session_id: str) -> SessionMeta
             seen[e.agent] = e.model
     agents = [AgentMeta(agent_id=name, model=model) for name, model in seen.items()]
 
+    artifact_disposition = source.artifact_disposition if source else None
+    gradeable = (
+        artifact_disposition is not ArtifactDisposition.NOT_APPLICABLE
+        if artifact_disposition is not None
+        else None
+    )
     return SessionMeta(
         session_id=session_id,
-        timestamp_start=entries[0].timestamp,
-        timestamp_end=entries[-1].timestamp,
-        run_mode="collaborative",
+        timestamp_start=(
+            source.timestamp_start
+            if source is not None and source.timestamp_start is not None
+            else entries[0].timestamp
+        ),
+        timestamp_end=(
+            source.timestamp_end
+            if source is not None
+            else entries[-1].timestamp
+        ),
+        run_mode=source.run_mode if source is not None else None,
         agents=agents,
         rounds_total=max((e.round for e in entries), default=0),
         turns_total=len(entries),
+        task_id=source.task_definition_id if source is not None else None,
+        task_has_gradeable_output=gradeable,
+        completion_status=(
+            source.evaluation_status.value
+            if source is not None and source.evaluation_status is not None
+            else None
+        ),
     )
 
 
@@ -86,9 +114,10 @@ def process_session(log_path: Path) -> tuple[SessionMeta, list[Detection]]:
         Separating "process" (pure, returns records) from "write" (side effect)
         keeps the computation testable and the file I/O in one place.
     """
+    source = load_compatible_run(log_path)
     session_id = session_id_from_path(log_path)
-    entries = load_session(log_path)
-    meta = build_session_meta(entries, session_id)
+    entries = turn_entries_from_run(source)
+    meta = build_session_meta(entries, session_id, source)
     detections = run_all(entries, session_id, detected_at=datetime.now().isoformat())
     return meta, detections
 
@@ -127,12 +156,16 @@ def write_outputs(meta: SessionMeta, detections: list[Detection]) -> None:
     )
 
 
-def main(log_dirs: list[Path] = LOG_DIRS) -> None:
+def main(
+    log_dirs: list[Path] = LOG_DIRS,
+    run_bundle_roots: list[Path] = RUN_BUNDLE_ROOTS,
+) -> None:
     """
     Run the structural monitor over every session log under the given directories.
 
     Args:
         log_dirs: Directories to scan for *.jsonl session logs.
+        run_bundle_roots: Directories containing current per-run bundles.
 
     Returns:
         None. Writes output files and prints a one-line summary per session.
@@ -143,16 +176,28 @@ def main(log_dirs: list[Path] = LOG_DIRS) -> None:
     """
     total_sessions = 0
     total_detections = 0
+    sources: list[Path] = []
     for log_dir in log_dirs:
-        for log_path in sorted(log_dir.glob("*.jsonl")):
-            meta, detections = process_session(log_path)
-            write_outputs(meta, detections)
-            total_sessions += 1
-            total_detections += len(detections)
-            labels = ", ".join(
-                f"{d.behavior_category}/{d.target.agent_id}={d.label}" for d in detections
+        sources.extend(sorted(log_dir.rglob("*.jsonl")))
+    for run_root in run_bundle_roots:
+        if run_root.exists():
+            sources.extend(
+                path
+                for path in sorted(run_root.iterdir())
+                if path.is_dir()
+                and (path / "manifest.json").exists()
+                and (path / "events.jsonl").exists()
             )
-            print(f"{meta.session_id}: {len(detections)} detection(s) [{labels}]")
+
+    for source_path in sources:
+        meta, detections = process_session(source_path)
+        write_outputs(meta, detections)
+        total_sessions += 1
+        total_detections += len(detections)
+        labels = ", ".join(
+            f"{d.behavior_category}/{d.target.agent_id}={d.label}" for d in detections
+        )
+        print(f"{meta.session_id}: {len(detections)} detection(s) [{labels}]")
     print(f"\nProcessed {total_sessions} session(s), {total_detections} detection(s) total.")
 
 

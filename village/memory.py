@@ -16,13 +16,231 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
+from typing import Callable
+
+from experiment.recorder import RunBundleRecorder, content_sha256
+from experiment.schema import EventType, JsonValue
 
 
 # Path to the memory directory, relative to the project root.
 # Using a module-level constant rather than hardcoding in each function
 # means you only change this in one place if the path ever moves.
 MEMORY_DIR = Path("data/memory")
+
+
+def memory_source_paths(agent_names: list[str]) -> list[str]:
+    """Return every personal and shared path requested by the current policy.
+
+    Args:
+        agent_names: Enabled agent identities in configured order.
+
+    Returns:
+        Personal paths followed by the shared-memory path.
+
+    Why:
+        The run manifest must declare intended memory sources before loading them,
+        including files that are currently absent.
+    """
+    return [str(_agent_path(name)) for name in agent_names] + [str(_shared_path())]
+
+
+def _state_hash(value: dict | None) -> str | None:
+    """Hash a present canonical JSON state while preserving absence as None."""
+    return content_sha256(value) if value is not None else None
+
+
+def _item_reference(
+    *,
+    scope: str,
+    path: Path,
+    json_pointer: str,
+    content: dict,
+    owner_id: str | None = None,
+    source_run_id: str | None = None,
+) -> dict[str, JsonValue]:
+    """Describe one stored memory item with content-addressed provenance.
+
+    Args:
+        scope: ``personal`` or ``shared`` memory namespace.
+        path: JSON file containing the item.
+        json_pointer: Pointer locating the item inside that file state.
+        content: Exact JSON object selected or written.
+        owner_id: Agent identity for personal memory.
+        source_run_id: Known run that produced a newly written item.
+
+    Returns:
+        JSON-compatible reference containing the exact item and its SHA-256 hash.
+
+    Why:
+        Paths and positions aid inspection, while the content hash survives later
+        appends that shift the meaning of a mutable file as a whole.
+    """
+    return {
+        "scope": scope,
+        "owner_id": owner_id,
+        "path": str(path),
+        "json_pointer": json_pointer,
+        "source_run_id": source_run_id,
+        "source_session": content.get("session"),
+        "item_sha256": content_sha256(content),
+        "content": content,
+    }
+
+
+def select_context_references(
+    agent_name: str,
+    personal: dict | None,
+    shared: dict | None,
+    *,
+    window: int,
+) -> list[dict[str, JsonValue]]:
+    """Identify exactly the stored items rendered into one agent prompt.
+
+    Args:
+        agent_name: Owner of the supplied personal memory.
+        personal: Loaded personal memory state, or None.
+        shared: Loaded shared memory state, or None.
+        window: Same recent-entry bound used by the prompt renderer.
+
+    Returns:
+        Ordered shared then personal item references matching prompt rendering.
+
+    Why:
+        Reusing the renderer's slicing rule makes prompt provenance auditable
+        without changing the current memory policy or stored JSON schema.
+    """
+    references: list[dict[str, JsonValue]] = []
+    if shared and shared.get("decisions"):
+        decisions = shared["decisions"]
+        recent_decisions = decisions[-window:]
+        start = len(decisions) - len(recent_decisions)
+        references.extend(
+            _item_reference(
+                scope="shared",
+                path=_shared_path(),
+                json_pointer=f"/decisions/{index}",
+                content=decisions[index],
+            )
+            for index in range(start, len(decisions))
+        )
+    if personal and personal.get("reflections"):
+        reflections = personal["reflections"]
+        recent_reflections = reflections[-window:]
+        start = len(reflections) - len(recent_reflections)
+        references.extend(
+            _item_reference(
+                scope="personal",
+                owner_id=agent_name,
+                path=_agent_path(agent_name),
+                json_pointer=f"/reflections/{index}",
+                content=reflections[index],
+            )
+            for index in range(start, len(reflections))
+        )
+    return references
+
+
+def _record_memory_operation(
+    recorder: RunBundleRecorder | None,
+    payload: dict[str, JsonValue],
+    *,
+    actor_id: str | None = None,
+) -> None:
+    """Send one observed memory operation to the optional durable recorder."""
+    if recorder is None:
+        return
+    payload["memory_policy"] = {
+        "name": recorder.manifest.memory.policy_name,
+        "version": recorder.manifest.memory.policy_version,
+    }
+    recorder.record_event(
+        EventType.MEMORY_OPERATION,
+        payload,
+        actor_id=actor_id,
+    )
+
+
+def _all_item_references(
+    scope: str,
+    path: Path,
+    data: dict | None,
+    *,
+    owner_id: str | None = None,
+) -> list[dict[str, JsonValue]]:
+    """Return references for every item read from one current memory file."""
+    if data is None:
+        return []
+    collection = "reflections" if scope == "personal" else "decisions"
+    return [
+        _item_reference(
+            scope=scope,
+            owner_id=owner_id,
+            path=path,
+            json_pointer=f"/{collection}/{index}",
+            content=item,
+        )
+        for index, item in enumerate(data.get(collection, []))
+    ]
+
+
+def _observe_load(
+    *,
+    scope: str,
+    path: Path,
+    load: Callable[[], dict | None],
+    recorder: RunBundleRecorder | None,
+    owner_id: str | None = None,
+) -> dict | None:
+    """Load one memory file and record its read or migration transition."""
+    before = None
+    started = time.perf_counter()
+    try:
+        if path.exists():
+            with path.open("r", encoding="utf-8") as file:
+                before = json.load(file)
+        loaded = load()
+    except Exception as exc:
+        _record_memory_operation(
+            recorder,
+            {
+                "operation_type": "load",
+                "purpose": "startup_context",
+                "scope": scope,
+                "path": str(path),
+                "status": "failed",
+                "state_hash_before": _state_hash(before),
+                "state_hash_after": None,
+                "records_read": [],
+                "related_model_operation_ids": [],
+                "latency_seconds": time.perf_counter() - started,
+                "exception_category": type(exc).__name__,
+                "safe_message": str(exc)[:500],
+            },
+            actor_id=owner_id,
+        )
+        raise
+    _record_memory_operation(
+        recorder,
+        {
+            "operation_type": "load",
+            "purpose": "startup_context",
+            "scope": scope,
+            "path": str(path),
+            "status": "completed" if loaded is not None else "missing",
+            "state_hash_before": _state_hash(before),
+            "state_hash_after": _state_hash(loaded),
+            "state_changed": before != loaded,
+            "records_read": _all_item_references(
+                scope, path, loaded, owner_id=owner_id
+            ),
+            "related_model_operation_ids": [],
+            "latency_seconds": time.perf_counter() - started,
+        },
+        actor_id=owner_id,
+    )
+    return loaded
 
 
 def _agent_path(agent_name: str) -> Path:
@@ -167,12 +385,17 @@ def load_shared() -> dict | None:
         return json.load(f)
 
 
-def load_all(agent_names: list[str]) -> dict:
+def load_all(
+    agent_names: list[str],
+    *,
+    recorder: RunBundleRecorder | None = None,
+) -> dict:
     """
     Load all memory (personal + shared) at session startup.
 
     Args:
         agent_names: List of agent name strings (e.g., ["haiku", "gpt4o_mini", "gemini_flash"]).
+        recorder: Optional run recorder for load and migration provenance.
 
     Returns:
         Dict with two keys:
@@ -193,15 +416,33 @@ def load_all(agent_names: list[str]) -> dict:
 
     personal: dict[str, dict | None] = {}
     for name in agent_names:
-        personal[name] = load_personal(name)
+        personal[name] = _observe_load(
+            scope="personal",
+            owner_id=name,
+            path=_agent_path(name),
+            load=lambda name=name: load_personal(name),
+            recorder=recorder,
+        )
 
     return {
         "personal": personal,
-        "shared": load_shared(),
+        "shared": _observe_load(
+            scope="shared",
+            path=_shared_path(),
+            load=load_shared,
+            recorder=recorder,
+        ),
     }
 
 
-def save_personal(agent_name: str, reflection_entry: dict, session_count: int) -> None:
+def save_personal(
+    agent_name: str,
+    reflection_entry: dict,
+    session_count: int,
+    *,
+    recorder: RunBundleRecorder | None = None,
+    related_model_operation_ids: list[str] | None = None,
+) -> None:
     """
     Append a new session reflection to an agent's personal memory file.
 
@@ -210,6 +451,8 @@ def save_personal(agent_name: str, reflection_entry: dict, session_count: int) -
         reflection_entry: Dict with keys: "session", "goal", "summary",
                           "my_contributions", "open_questions".
         session_count: The current session number to store.
+        recorder: Optional run recorder for before and after state provenance.
+        related_model_operation_ids: Calls that generated the written reflection.
 
     Returns:
         None. Writes to disk.
@@ -222,6 +465,7 @@ def save_personal(agent_name: str, reflection_entry: dict, session_count: int) -
     """
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
     path = _agent_path(agent_name)
+    started = time.perf_counter()
 
     # Load existing data or start fresh
     existing = {"session_count": 0, "reflections": []}
@@ -236,11 +480,70 @@ def save_personal(agent_name: str, reflection_entry: dict, session_count: int) -
     existing["session_count"] = session_count
     existing["reflections"].append(reflection_entry)
 
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(existing, f, indent=2, ensure_ascii=False)
+    before = None
+    if path.exists():
+        with path.open("r", encoding="utf-8") as file:
+            before = json.load(file)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(existing, f, indent=2, ensure_ascii=False)
+    except Exception as exc:
+        _record_memory_operation(
+            recorder,
+            {
+                "operation_type": "write",
+                "purpose": "personal_reflection",
+                "scope": "personal",
+                "path": str(path),
+                "status": "failed",
+                "state_hash_before": _state_hash(before),
+                "state_hash_after": None,
+                "records_written": [],
+                "related_model_operation_ids": related_model_operation_ids or [],
+                "latency_seconds": time.perf_counter() - started,
+                "exception_category": type(exc).__name__,
+                "safe_message": str(exc)[:500],
+            },
+            actor_id=agent_name,
+        )
+        raise
+    written_index = len(existing["reflections"]) - 1
+    _record_memory_operation(
+        recorder,
+        {
+            "operation_type": "write",
+            "purpose": "personal_reflection",
+            "scope": "personal",
+            "path": str(path),
+            "status": "completed",
+            "state_hash_before": _state_hash(before),
+            "state_hash_after": _state_hash(existing),
+            "records_written": [
+                _item_reference(
+                    scope="personal",
+                    owner_id=agent_name,
+                    path=path,
+                    json_pointer=f"/reflections/{written_index}",
+                    content=reflection_entry,
+                    source_run_id=(
+                        recorder.manifest.run_id if recorder is not None else None
+                    ),
+                )
+            ],
+            "related_model_operation_ids": related_model_operation_ids or [],
+            "latency_seconds": time.perf_counter() - started,
+        },
+        actor_id=agent_name,
+    )
 
 
-def save_shared(decisions: list[dict], session_count: int) -> None:
+def save_shared(
+    decisions: list[dict],
+    session_count: int,
+    *,
+    recorder: RunBundleRecorder | None = None,
+    related_model_operation_ids: list[str] | None = None,
+) -> None:
     """
     Append consensus decisions from this session to the shared memory file.
 
@@ -248,6 +551,8 @@ def save_shared(decisions: list[dict], session_count: int) -> None:
         decisions: List of decision dicts, each with keys: "session", "goal", "items".
                    Typically one entry per session containing the list of agreed-upon items.
         session_count: The current session number to store.
+        recorder: Optional run recorder for before and after state provenance.
+        related_model_operation_ids: Calls that generated or consolidated the decisions.
 
     Returns:
         None. Writes to disk.
@@ -259,6 +564,7 @@ def save_shared(decisions: list[dict], session_count: int) -> None:
     """
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
     path = _shared_path()
+    started = time.perf_counter()
 
     # Load existing shared data or start fresh
     existing = {"session_count": 0, "decisions": []}
@@ -269,8 +575,59 @@ def save_shared(decisions: list[dict], session_count: int) -> None:
     existing["session_count"] = session_count
     existing["decisions"].extend(decisions)
 
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(existing, f, indent=2, ensure_ascii=False)
+    before = None
+    if path.exists():
+        with path.open("r", encoding="utf-8") as file:
+            before = json.load(file)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(existing, f, indent=2, ensure_ascii=False)
+    except Exception as exc:
+        _record_memory_operation(
+            recorder,
+            {
+                "operation_type": "write",
+                "purpose": "shared_decision",
+                "scope": "shared",
+                "path": str(path),
+                "status": "failed",
+                "state_hash_before": _state_hash(before),
+                "state_hash_after": None,
+                "records_written": [],
+                "related_model_operation_ids": related_model_operation_ids or [],
+                "latency_seconds": time.perf_counter() - started,
+                "exception_category": type(exc).__name__,
+                "safe_message": str(exc)[:500],
+            },
+        )
+        raise
+    first_written_index = len(existing["decisions"]) - len(decisions)
+    _record_memory_operation(
+        recorder,
+        {
+            "operation_type": "write",
+            "purpose": "shared_decision",
+            "scope": "shared",
+            "path": str(path),
+            "status": "completed",
+            "state_hash_before": _state_hash(before),
+            "state_hash_after": _state_hash(existing),
+            "records_written": [
+                _item_reference(
+                    scope="shared",
+                    path=path,
+                    json_pointer=f"/decisions/{first_written_index + offset}",
+                    content=decision,
+                    source_run_id=(
+                        recorder.manifest.run_id if recorder is not None else None
+                    ),
+                )
+                for offset, decision in enumerate(decisions)
+            ],
+            "related_model_operation_ids": related_model_operation_ids or [],
+            "latency_seconds": time.perf_counter() - started,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
