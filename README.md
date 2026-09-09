@@ -16,6 +16,20 @@ architectures on long-horizon model tasks.
 > plan. The reconciliation, schema, handoff, and Step documents are retained as historical design
 > records.
 
+**Phase 3 experimental gate satisfied (2026-09-08).** The [certification report](PHASE3_CERTIFICATION_REPORT.md)
+records all fifteen criteria, 491 passing regression tests, 29 valid historical bundles, and the
+independent agent review. The bounded cleanup has passed re-verification. Protocol and frozen fixtures are anchored in
+commit `33411f2`, accounting in `4489957`, and memory untracking in `730a7dd`. Push readiness and
+external review remain release checkpoints. Phase 4 is
+blocked until the separate pre-Phase-4 release gate is met.
+
+After the initial five-session stop and accounting repair, a separately approved repeat completed
+all fifteen historical-workload sessions for an estimated $0.51707505. Three isolated Gemini
+empty-text responses recurred, each followed by a text response. All 49 inspected bundles are valid.
+The user accepted the repeat and closed Phase 3 testing. Final pre-commit verification passed 501
+tests. The four commit boundaries were approved. The original failed batch remains unchanged. See the
+[live replication report](PHASE3_LIVE_REPLICATION_REPORT.md) for reconciled costs and limitations.
+
 ---
 
 ## Inspiration
@@ -147,13 +161,14 @@ cost_controls:
 experiment:
   run_root: "data/runs"          # gitignored manifest and event bundle per run
   task_definition_id: "interactive-session-v1"
+  task_definition_version: "1.0"
   condition_id: "phase2a-structured-memory"
   task_semantic: "produce_new"   # prior references are required for continuation semantics
   prior_references: []
   memory_policy_name: "phase2a-structured"
   memory_policy_version: "1.0"
   pricing_verification_date: "2026-09-03"
-  prompt_template_version: "1.0"
+  prompt_template_version: "2.0"
 
 agents:
   gemini_flash:
@@ -191,6 +206,7 @@ barebones-ai-village/
 │   ├── display.py           # All terminal output (rich)
 │   └── config.py            # Config dataclasses
 ├── monitor/                 # Offline structural detection and records
+├── tasks/phase3/            # Split task-fixture catalogs and future pilot records
 ├── tests/                   # Mocked provider tests plus monitor checks
 ├── logs/                    # Historical JSONL session transcripts
 ├── monitor_output/          # Gitignored, regenerable monitor results
@@ -223,16 +239,109 @@ The `experiment` section of `config.yaml` supplies metadata shared by related ru
 
 - `experiment_id` optionally groups a study.
 - `task_definition_id` names the stable task family or template.
+- `task_definition_version` identifies the exact task contract version.
 - `condition_id` names the experimental condition.
 - `task_semantic` states whether the request produces new work or depends on a prior reference.
 - `prior_references` lists the required prior artifacts for continuation, revision, reuse, or
   verification semantics.
 - `memory_policy_name` and `memory_policy_version` identify the current memory implementation.
 
-`main.py` generates a fresh `run_id`, `task_instance_id`, and `trial_id` for every invocation. The
-exact entered goal becomes the task prompt. The current interactive entry point does not accept a
-preassigned task-instance or matched-trial ID. Phase 3 must add that capability before controlled
-cross-policy experiments begin.
+The ordinary CLI path generates a fresh `run_id`, `task_instance_id`, and `trial_id` for every
+invocation and remains a non-comparable convenience path. Programmatic callers may instead pass a
+validated Phase 3 `RunPlan` to `main.main()` or `_build_run_manifest()`. Its run, task-instance,
+trial, sequence, and condition identities then reach the manifest unchanged after the plan is
+checked against the active runtime configuration.
+
+Current task-protocol records use version `1.1.0`. A continuation-like task instance declares
+condition-neutral prior-artifact slots by logical name, predecessor task-instance identity, and
+artifact role. Each run plan must resolve every slot to the source run, task instance, artifact
+UUID, role, SHA-256, media type, and serialization version before execution. This keeps matched
+task-instance identity stable when different conditions produce different source artifact UUIDs.
+The resolved binding is stored in the run manifest and supplies runtime lineage identity. Older
+protocol `1.0.0` plans and unplanned CLI runs remain readable without invented binding evidence.
+
+Every new run stores the structured inputs and hash needed to reconstruct one exact task context.
+The same authoritative block reaches each task-facing agent before memory. It explains the selected
+task semantic and states that memory claims cannot override the current contract. Continuation-like
+semantics also require the exact declared prior text before provider adapters are constructed.
+Shutdown calls omit the task block and conversation completion controls.
+
+### Phase 3 task fixture catalogs
+
+`experiment.load_fixture_split` reads one development, calibration, or held-out catalog without
+executing a task. Version `1.1.0` indexes name every definition, rubric, scenario source, sequence,
+model-visible task instance, and evaluator-only oracle by a safe repository-relative JSON path and
+exact SHA-256. The loader requires canonical UTF-8 JSON bytes, rejects duplicate keys and path
+escapes, reconstructs the typed protocol records, and validates all identity, split, sequence,
+definition, oracle, rubric, and source-hash joins.
+
+`experiment.validate_fixture_repository` loads all three splits together and rejects repeated
+scenario IDs, source-provenance IDs, or normalized source hashes across split boundaries. The
+existing version `1.0.0` indexes remain readable only while empty. They cannot name unresolved
+records.
+
+The development catalog contains the fictional community-garden scenario `dev-garden-planning`,
+a five-instance accumulating-requirements sequence:
+`produce_new`, `continue`, `revise`, exact `reuse_if_valid`, and `verify`. Shared maintenance and
+verification definitions keep the artifact roles distinct. A fictional public display label appears only
+in the first request and the final verification oracle, while an irrelevant distractor is forbidden
+from every expected output. Calibration contains one five-step scenario and held-out contains two.
+All three catalogs are locally bound by `tasks/phase3/frozen-fixtures.json`. A bounded programmatic
+controller can run the development sequence against isolated roots, inspect and deterministically
+grade each bundle, and stop before the final human rubric. The operator workflow below can prepare
+and execute an exact reviewed plan. The first network-enabled paid development attempt stopped at
+Step 1 after exposing that structured instance inputs were absent from the rendered task context.
+It is diagnostic evidence, not a valid task-difficulty result.
+
+### Real-time village and Phase 3 pilot
+
+The ordinary `python main.py` command remains the real-time village. It displays each model turn as
+it arrives. With `user_input_enabled: true`, it prompts the user after every full agent round. The
+user may send a message, press Enter to observe, or enter `goal: <new goal>` to redirect the session.
+With `user_input_enabled: false`, the same visible conversation runs autonomously.
+
+The Phase 3 development pilot is a separate autonomous experimental path. Human messages are
+disabled because they would change the condition being measured. Its operator workflow has four
+explicit stages:
+
+```bash
+python scripts/run_phase3_pilot.py plan \
+  --agent-id haiku \
+  --max-total-cost-usd 1.25
+
+python scripts/run_phase3_pilot.py execute \
+  --plan /absolute/path/to/pilot-plan.json \
+  --confirm-plan-sha256 <reviewed-sha256>
+
+python scripts/run_phase3_pilot.py prepare-review \
+  --result /absolute/path/to/pilot-result.json
+
+python scripts/run_phase3_pilot.py finalize-review \
+  --result /absolute/path/to/pilot-result.json \
+  --assessment /absolute/path/to/human-review-assessment.json \
+  --confirm-assessment-sha256 <reviewed-sha256>
+```
+
+`plan` validates the configuration and all fixture splits, assigns exact identities, fingerprints
+the current source and configuration, and writes canonical `pilot-plan.json` bytes beneath a fresh
+gitignored root. It does not load `.env`, construct a provider client, or make a model call. The
+separate `execute` command accepts only the exact reviewed plan hash, rechecks source and input
+drift, requires only the selected provider's credential, and refuses reused evidence roots. It
+writes a separate immutable `pilot-result.json` and stops at `awaiting_human_review` when the
+automated five-step path succeeds. Creating or testing this command does not authorize a paid run.
+Every paid pilot still requires a separate approval for its exact plan.
+
+`prepare-review` is provider-free. It validates the exact plan, pilot result, five-bundle chain,
+fixture index, final verification report, and referenced specification. It then writes an editable
+`human-review-assessment.json` beside the operator files. The assessment contains the frozen rubric
+and exact artifact paths and hashes, but no oracle answers or condition label. The reviewer supplies
+a stable pseudonymous assessor ID and either a score or explicit missing-evidence explanation for
+every criterion. The initial development review is recorded honestly as unblinded.
+
+`finalize-review` requires the SHA-256 of the edited assessment bytes. It validates every score and
+evidence reference before exclusively writing the human grader and aggregate `outcome.json`. If an
+interruption occurs between those writes, rerunning the same confirmed assessment reuses only the
+exact matching immutable human result. It never overwrites grader, outcome, or operator records.
 
 ### Inspecting a bundle
 
@@ -242,6 +351,7 @@ A bundle contains:
 data/runs/<run-id>/
 ├── manifest.json     # Intended condition plus current or final lifecycle
 ├── events.jsonl      # Flushed, append-only observable event stream
+├── artifacts/        # Exact captured bytes named by artifact UUID
 └── outcome.json      # Optional immutable evaluator result
 ```
 
@@ -255,7 +365,8 @@ python scripts/inspect_run_bundle.py data/runs/<run-id> --json
 The inspector does not print prompts, model responses, tool results, or artifact contents. It
 checks record schemas, run identity, event ordering, provider and tool operation pairing,
 committed-turn provenance, terminal accounting, shutdown evidence, outcome constraints, and local
-artifact hashes. Relative artifact references are resolved from the bundle directory. Remote
+artifact hashes. It also checks artifact capture identity, byte length, lineage shape, disposition,
+and orphan files. Relative artifact references are resolved from the bundle directory. Remote
 artifact references receive a warning because their hashes cannot be recomputed locally.
 
 | Status | Meaning | Exit code |
@@ -302,6 +413,65 @@ Local artifact references should be relative to the bundle directory and must in
 SHA-256 hash. The inspector recomputes that hash. URI references remain reviewable metadata but
 cannot be verified without a future remote artifact adapter.
 
+Artifact-enabled planned tasks use a strict submission envelope:
+
+```text
+[ARTIFACT_SUBMISSION]
+{"one":"JSON object"}
+[/ARTIFACT_SUBMISSION]
+```
+
+The opening and closing lines must bound the model message apart from surrounding whitespace. The
+initial capture path accepts one JSON object, rejects duplicate keys and nonstandard numeric
+constants, and stores canonical UTF-8 JSON with sorted keys and one trailing newline. Discussion
+containing an embedded JSON block is not treated as a submission. An optional standalone
+`[COMPLETE]` marker may follow the closing line with intervening whitespace-only lines. Any other
+non-whitespace content outside the envelope remains invalid.
+
+Every valid capture receives a new artifact UUID and an exact byte hash. A model-generated result
+under `reuse_if_valid` is recorded as `reconstructed`, even when its bytes happen to match the
+source. For a bound `reuse_if_valid` task, an agent may instead make its entire message an exact
+`[REUSE_ARTIFACT reference=... artifact=... sha256=...]` control. The runtime first matches all
+three values to the manifest binding, loads the finalized predecessor from the same run root, and
+uses `experiment.reuse_artifact` to verify and copy its exact bytes into the current bundle. The
+new bundle-local artifact retains the requesting turn and model-operation provenance, receives a
+new UUID, and enters the ordinary candidate-approval protocol. A revision must name one declared
+source and change its exact bytes. Missing and malformed submissions remain separate
+`artifact_capture_failed` events. A filesystem failure during artifact publication records a
+bounded failure when possible and permanently stops the recorder, so no later provider call runs.
+
+Planned schema 1.6 runs copy the exact structured task-instance inputs into the durable task
+contract and render them as canonical authoritative JSON for every task-facing agent. The context
+hash therefore changes when an input value changes. Artifact instructions require the submission
+envelope to be the whole message, apart from an optional trailing `[COMPLETE]` marker. If a model
+attempts an envelope that the strict parser rejects, the next model call receives explicit
+authoritative feedback that no candidate was captured and repeats the exact framing rule.
+
+Artifact tasks use candidate-bound completion. The first valid primary artifact hash becomes the
+current candidate. Agents may approve or withdraw only through an exact control-only message that
+names both its artifact UUID and SHA-256. Approvals persist across rounds for unchanged bytes, and
+a replacement hash invalidates every approval attached to the prior candidate. Legacy `[COMPLETE]`
+votes remain available for interactive and non-artifact sessions, but they cannot end an artifact
+task. Candidate repair rounds have a fixed cap and exhaustion remains a runtime reason, not an
+evaluated outcome.
+
+Resolved Phase 3 run plans activate purpose-aware budgets. Inference, shutdown, and evaluation
+provider usage have independent call, token, and cost buckets. Tool calls, result bytes, and their
+declared estimated cost are tracked separately. Context and selected memory contributions use
+deterministic UTF-8 byte gates, and persistent memory growth is checked before each write. A
+completed provider call may cross its soft bucket limit, but no later call can use that exhausted
+bucket. This preserves the declared
+shutdown reserve even when conversation inference is exhausted.
+
+Finalized Phase 3 bundles can be graded without reopening runtime execution. Deterministic graders
+emit criterion-level evidence first, and an optional human rubric path accepts anchored scores with
+explicit evidence and condition-blinding status. Grader results are immutable, hash-linked inputs to
+the final aggregate outcome. Evaluation calls, tokens, cost, and latency remain separate from
+runtime provider accounting. Family-specific graders now check the exact specification and
+verification-report schemas, oracle state, forbidden content, source-task traces, subject identity,
+and manifest-bound lineage. The final verification rubric evaluates the report together with its
+referenced specification. The initial implementation does not call a model judge.
+
 ### Privacy and versioning
 
 Run bundles are local, gitignored research artifacts. They may contain exact prompts, messages,
@@ -313,14 +483,128 @@ not a general secret scanner and cannot prove that arbitrary prompt or model tex
 credential or private data. Keep credentials in the gitignored `.env` file and never place them in
 task prompts, tool arguments, memory, or evaluator notes.
 
-Experiment records currently use schema version `1.0.0`. Monitor outputs retain their separate
-`0.1` schema and detector versions. Readers reject unsupported experiment versions clearly. Patch
-versions may add compatible optional fields, minor versions may add compatible vocabulary, and
-major versions indicate incompatible meanings or required fields. Automated migration is deferred.
+New experiment records use schema version `1.6.0`. The reader continues to accept immutable Phase 2
+`1.0.0` bundles, Unit 2 `1.1.0` bundles, artifact-era `1.2.0` bundles, budget-era `1.3.0` bundles,
+grader-era `1.4.0` bundles, and source-binding `1.5.0` bundles without inventing later facts.
+Monitor outputs retain their separate `0.1` schema and detector versions. Readers reject unsupported
+experiment versions clearly. Patch versions may add compatible optional fields, minor versions may
+add compatible vocabulary, and major versions indicate incompatible meanings or required fields.
+Automated migration is deferred.
 
-This remains a sequential prototype. It has no experiment runner, task data schema, controlled
-memory-policy interface, statistical evaluation layer, or parametric training pipeline yet. Those
-are later roadmap phases, not implemented capabilities.
+This remains a sequential prototype. It has task-protocol records, a read-only split fixture
+catalog, candidate-bound artifact completion, purpose-aware budget enforcement, criterion-level
+evaluation, one concrete development fixture, a planned-run entry seam, and read-only sequence
+preflight. The preflight validates a contiguous prefix of finalized bundles and resolves the exact
+next `RunPlan` and predecessor bytes without providers or project-memory access. A programmatic
+single-session seam accepts explicit memory and transcript roots, returns the final state, bundle
+path, and usage, and raises ordinary startup exceptions for a caller to handle. A bounded
+development controller now composes those seams, requires fresh isolated roots and preassigned run
+IDs, protects normal project state, inspects and deterministically grades every result, and stops
+before the final human rubric. A four-stage operator CLI creates provider-free immutable plans,
+requires exact hash confirmation before its separately invoked live path loads credentials, and
+keeps human assessment preparation separate from hash-confirmed finalization. One paid development
+attempt first exposed missing task inputs. A later schema 1.6 attempt verified live input delivery
+but did not complete Step 1 because one blank line between the closing artifact marker and the
+permitted `[COMPLETE]` marker caused strict capture rejection. Both attempts produced valid
+diagnostic bundles. Unit 6D.3 now accepts that exact whitespace-only form while continuing to reject
+outside prose, and makes rejection feedback require immediate resubmission. A fresh attempt placed
+explanatory prose before a correct envelope, then ignored repair instructions that appeared before
+the prompt's generic conversational suffix. Unit 6D.4 now makes bounded malformed-submission repair
+the exact final system-prompt instruction through a provider-neutral seam. The same bytes enter
+pre-call context accounting and the exact prompt is preserved by existing provider-operation
+records. The correction passed 458 offline tests and all four historical Phase 3 bundles remain
+valid. Its first separately approved live attempt stopped before any provider response because four
+operations ended with recorded connection errors. The valid 20-event diagnostic bundle cost `$0.00`
+and did not exercise the repair seam, so live confirmation remains outstanding. A provider-policy
+cause was suspected but is not established by the recorded `APIConnectionError` evidence.
+
+Unit 6D.5 replaces the development inventory content with community-garden session planning and
+declares the exact Step 5 report vocabulary. It preserves the five semantics, delayed recall,
+strict capture, lineage, graders, and budgets. The focused suite passed 138 tests and the full
+offline suite passed 468 tests. All five historical Phase 3 bundles and all 15 Phase 2 restart
+bundles passed read-only inspection with zero issues and unchanged bytes. This is offline protocol
+validation, not evidence of live task success or equivalent empirical difficulty. The old
+unexecuted inventory plan must not be used. A new provider-free plan and separate hash approval
+are required before execution. The declared sequence maximum remains `$0.80` beneath the `$1.25`
+outer ceiling. Token, call, context, and repair limits remain separate stopping conditions.
+
+The first separately approved garden pilot also stopped at Step 1. Haiku prefaced its artifact
+with prose, then claimed completion despite receiving the exact final-position rejection instruction
+in two repair calls. Its valid 33-event bundle recorded six completed calls and `$0.013097` total
+cost. The 6,000-token inference cap was crossed at 6,593 tokens, while monetary limits remained
+well above spending. No artifact was accepted and no successor started. Normal project memory
+remained unchanged. Unit 6D.4's delivery is now confirmed live, but its sufficiency for compliance
+is not. A further prompt change requires an approved scope and a fresh plan before another run.
+
+Unit 6D.6 gives formal artifact calls execution framing instead of generic group-discussion
+formatting. From the first call, the final instruction requests submission, exact reuse, or
+candidate approval according to runtime state. Rejection feedback still takes priority. Ordinary
+interactive prompts and shutdown framing are unchanged. Both task definitions are version `1.1`
+with an approved 18,000-token inference allowance per step. The six-call limit, two repair rounds,
+shutdown budget, `$0.12` per-step inference cost limit, `$0.80` declared sequence maximum, and
+`$1.25` outer ceiling remain unchanged. The full offline suite passed 470 tests. Live effectiveness
+remains unverified, and another execution requires approval of a newly prepared plan's exact hash.
+
+The first post-Unit 6D.6 pilot passed deterministic artifact grading for Steps 1 and 2, using
+5,184 and 7,084 inference tokens. Both ended through `protocol_repair_exhausted` because the
+agent did not emit candidate approval controls. Step 3 stopped before inference because selected
+memory was 6,355 bytes against the separate 6,000-byte allowance. Total context remained within
+its limit. All three bundles were valid, and total cost was `$0.024222`. No successors or human
+assessment followed. Later-step token needs remain unmeasured, so the 18,000-token allowance has
+not been reduced. Memory-contribution limits and live approval behavior need a separately approved
+scope before another attempt.
+
+Unit 6D.7 increases selected-memory contribution from 6,000 to 18,000 bytes per call with user
+approval. Both task definitions are now version `1.2`. Total context and persistent-memory limits
+remain 32,000 bytes each, and the 18,000-token inference allowance and all monetary limits are
+unchanged. The recorded Step 3 byte sizes now pass the gate. The full suite passed 470 tests and
+all 24 historical bundles remain valid and unchanged. Candidate-approval behavior is unchanged,
+and the next live attempt still requires a fresh plan and separate hash approval.
+
+The first post-Unit 6D.7 pilot passed deterministic grading across all five steps and reached
+`awaiting_human_review` at `$0.068577`. Exact reuse, revision lineage, delayed label recall, and
+distractor exclusion passed. All five bundles were valid with unchanged project memory. Every
+runtime still ended at the candidate-approval repair limit, with no approvals recorded. Step 5
+used 13,175 inference tokens, so the 18,000-token allowance remains appropriate for this observed
+trajectory. At that checkpoint, the unscored human assessment was prepared but not finalized.
+
+Assessor `lace` subsequently scored evidence specificity 2/3 and audit clarity 3/3. Following
+separate approval of the exact assessment bytes, the provider-free finalizer recorded a passed
+human rubric and Step 5 aggregate `success`. All five development outcomes are now successful,
+and all five bundles passed post-finalization inspection. The immutable pilot result remains
+`awaiting_human_review`; the separate `human-review-result.json` records the completed review.
+At that checkpoint, certification still awaited split fixtures and gate verification, including
+review of the live candidate-approval limitation. Unit 6F later completed that audit.
+
+Unit 6E.1 adds one independently authored five-step calibration scenario for museum exhibit
+signage under `tasks/phase3/calibration/scenarios/cal-exhibit-signage/`. It retains a lighting
+question while resolving transcript placement, revises a numeric type-size requirement, and
+checks exact reuse and delayed guide-series recall. Shared definitions, graders, rubric, and
+budgets are unchanged. Provider-free synthetic artifacts pass all five deterministic graders.
+The final expected specification is 816 bytes versus 570 for development, so equivalent empirical
+difficulty is not claimed. Focused checks passed 100 tests and the full suite passed 481.
+All 29 historical bundles remain valid with zero issues. No live calibration was performed.
+
+Unit 6E.2 adds two independently authored held-out scenarios, `heldout-spec-a` and
+`heldout-spec-b`, with five instances each. All three splits are frozen in
+[`tasks/phase3/frozen-fixtures.json`](tasks/phase3/frozen-fixtures.json). The record binds split
+indexes, shared definitions, rubric, protocol versions, and scenario provenance. Index hashes
+transitively bind source, instance, sequence, and oracle bytes. Post-freeze defects require a
+documented, explicitly versioned replacement. This is a local byte freeze, awaiting a Git anchor
+during later approved stabilization.
+
+Provider-free authoring checks passed both five-step chains. Focused checks passed 110 tests,
+the full suite passed 491, and all 29 historical bundles remained valid with zero issues.
+No held-out model evaluation or policy comparison occurred. Scenario independence was reviewed
+by the author at that checkpoint. Unit 6F later supplied the separate skeptical review. Two held-out scenarios do not
+establish statistical power or matched empirical difficulty.
+
+Unit 6F certified the Phase 3 experimental gate on 2026-09-08. See the
+[certification report](PHASE3_CERTIFICATION_REPORT.md) for evidence and limitations, including absent
+live approvals, unmeasured calibration difficulty, and the dirty source state of prior runs.
+The separate repository stabilization gate remains open. The project still has no
+controlled memory-policy interface, statistical comparison layer, or parametric training pipeline.
+Ordinary interactive village use is unchanged.
 
 ## Strategic assessment
 

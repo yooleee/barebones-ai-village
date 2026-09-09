@@ -2,7 +2,9 @@
 
 **Status:** Living roadmap
 
-**Current phase:** Phase 2 complete. Phase 3 scoping is next after separate approval.
+**Current phase:** Phase 3 experimental gate satisfied on 2026-09-08. Pre-Phase-4 repository
+cleanup and verification are complete, and the approved commit sequence is being recorded.
+Phase 4 remains blocked pending push readiness and external review.
 
 **Direction established:** 2026-09-03
 
@@ -351,6 +353,114 @@ future framework shape and the concrete conditions that would justify it.
 **Non-goals:** Building a data warehouse, live dashboard, or model judge.
 
 ### Phase 3: Task and evaluation protocol
+
+**Experimental certification:** Unit 6F satisfied all fifteen criteria on 2026-09-08.
+[The certification report](PHASE3_CERTIFICATION_REPORT.md) records 305 focused tests, 491 full-suite
+tests, 54 compiled files, and 29 valid historical bundles with zero issues. A separate skeptical
+agent approved the gate evidence. No runtime or fixture changes were required. The local freeze,
+dirty-source limitations, absent live approvals, and unmeasured calibration difficulty are explicit.
+Stabilization, approved cleanup, focused commits, push preparation, and the reviewed report
+remain prerequisites to Phase 4.
+
+**Implementation history:** Units 1 through 5, Unit 6A, Unit 6B.1, Unit 6B.2, Unit 6B.3, Unit 6C.1,
+Unit 6C.2A, Unit 6C.2B, Unit 6C.2C, Unit 6D.1, Unit 6D.2, Unit 6D.3, Unit 6D.4, Unit 6D.5, Unit 6D.6, and Unit 6D.7 are complete as of
+2026-09-06. The five-instance development sequence, deterministic graders, sequence preflight,
+isolated runtime seam, bounded controller, hash-confirmed operator boundary, and provider-free
+human-review finalization path are implemented in the current dirty worktree. Later Units 6E.1
+and 6E.2 populated calibration and held-out fixtures and froze their exact records. The five-step live artifact path has passed deterministic grading and its human
+review has been finalized as success. The
+first network-enabled development attempt stopped at Step 1 after showing that model-visible task
+context omitted the structured instance inputs. Its valid failure bundle is diagnostic evidence
+only. Schema 1.6 now delivers those exact inputs and supplies malformed-envelope repair feedback,
+with offline and historical compatibility checks passing. A later paid attempt verified exact
+input delivery, but Step 1 still failed because the strict parser rejected a blank line between the
+closing envelope marker and the optional `[COMPLETE]` marker. The repair feedback reached the next
+call, but the agent did not resubmit before the inference budget ended. Unit 6D.3 now accepts
+whitespace-only separation before the optional marker, retains strict rejection of outside prose,
+and requires immediate resubmission in rejection feedback. This correction is verified offline but
+has not yet produced a successful provider run. The next paid attempt again delivered the exact
+inputs, but Haiku placed explanatory prose before its correct envelope and ignored repair wording in
+the following two calls. The recorded system prompts show that generic conversational formatting
+remained the final output instruction after the earlier repair section. Unit 6D.4 now routes that
+repair text through a provider-neutral call-specific seam as the exact final system-prompt section.
+The same bytes are included in pre-call context accounting and exact provider-operation evidence.
+The correction passed 458 offline tests and read-only inspection of all four historical Phase 3
+live bundles. The first separately approved post-Unit 6D.4 plan stopped at Step 1 because all three
+conversation attempts and the personal-summary attempt ended with recorded `APIConnectionError`
+failures. Its valid 20-event bundle cost `$0.00`, and no successor started. This environment failure
+did not exercise the repair seam, so live provider confirmation remains outstanding. A suspected
+provider-policy cause remains unproven. Unit 6D.5 replaces the development inventory fixture with
+fictional community-garden planning, including explicit verification-report vocabulary. Strict
+protocol rules, graders, and budgets are unchanged. The focused suite passed 138 tests, the full
+suite passed 468 tests, and all five Phase 3 and 15 Phase 2 restart bundles passed read-only
+inspection with zero issues and unchanged bytes. A fresh provider-free plan must replace every old
+inventory plan and receive separate hash approval before execution. The experimental Phase 3 gate
+remains open. After certification, repository stabilization and reviewed commit preparation are
+separate checkpoints before Phase 4 can begin.
+
+The first separately approved garden pilot stopped at Step 1 with a valid 33-event bundle,
+`missing` artifact disposition, and `failure` outcome. All six provider calls completed at a total
+estimated cost of `$0.013097`. Both repair prompts ended with the intended rejection instruction,
+but Haiku claimed completion without resubmitting a valid whole-message artifact. Inference
+crossed its 6,000-token soft cap at 6,593 tokens. The monetary ceiling was not approached. This
+confirms live instruction delivery but leaves reliable protocol compliance unresolved. No successor,
+human review, or retry ran, and project memory remained unchanged. The next implementation requires
+a narrow approved scope for formal task response framing, followed by a fresh hash-approved plan.
+
+Unit 6D.6 implements explicit formal-task response framing from the first call and preserves the
+ordinary interactive village. Version 1.1 task definitions increase inference tokens to 18,000 per
+step with user approval. Call, repair, shutdown, context, and monetary limits are unchanged. Focused
+checks passed 207 tests and the full suite passed 470 tests. All six Phase 3 and 15 Phase 2 restart
+bundles remain valid and unchanged. A fresh provider-free plan is the next checkpoint, followed by
+separate exact-hash execution approval. The next run tests the combined framing and budget change.
+
+The first post-Unit 6D.6 execution passed artifact grading in Steps 1 and 2 but emitted no candidate
+approvals, ending both runtimes at the repair-round limit. Step 3 failed before inference because
+6,355 selected-memory bytes exceeded the 6,000-byte allowance. All three bundles passed inspection
+with zero issues. Total cost was `$0.024222`, and normal project memory remained unchanged. The
+completed steps used 5,184 and 7,084 inference tokens, but later-step usage is still unmeasured.
+No reduction from 18,000 tokens or other budget change was made. A separately approved scope must
+address memory-contribution limits and live approval behavior before another plan is executed.
+
+Unit 6D.7 implements the approved increase to 18,000 selected-memory bytes per call in task
+version 1.2. The 32,000-byte total-context and persistent-memory limits, 18,000 inference tokens,
+and all other budgets remain unchanged. The recorded Step 3 context now passes the byte gate.
+Focused tests passed 90 cases, the full suite passed 470, and all 24 historical bundles remain
+valid and unchanged. Candidate approvals remain a live limitation. Prepare a fresh provider-free
+plan and obtain separate exact-hash approval before another execution.
+
+The first post-Unit 6D.7 pilot passed all five deterministic graders and reached
+`awaiting_human_review`. All five bundles were valid, total cost was `$0.068577`, and normal project
+memory remained unchanged. All runtimes exhausted candidate-approval repair rounds without recorded
+approvals, so this is artifact success with a live completion-control limitation. Step 5 used
+13,175 inference tokens. Retain 18,000 tokens. The unscored human assessment has been prepared for
+review, with finalization requiring separate approval of its completed bytes. Phase 3 certification,
+remaining split fixtures, and later repository stabilization were still pending at that checkpoint.
+
+On 2026-09-08, assessor `lace` finalized the development review with evidence specificity 2/3 and
+audit clarity 3/3 after separate exact-hash approval. The human grader passed with weighted score
+5 against threshold 4, and the final aggregate outcome is `success`. All five run outcomes are now
+successful and all five bundles passed post-finalization inspection. Runtime terminations remain
+`protocol_repair_exhausted`, with no candidate approvals recorded. At that checkpoint, remaining work included
+calibration and frozen held-out fixtures, provider-free validation, and a complete gate audit that
+retains this live limitation. No further paid execution, cleanup, commit, or Phase 4 work followed.
+
+Unit 6E.1 is complete as of 2026-09-08. One independently authored museum exhibit-signage
+calibration sequence validated with development and the then-empty held-out catalog.
+Synthetic evidence exercises all five semantics, preserved unresolved state, supersession,
+distractor exclusion, delayed recall, and exact reuse lineage. No provider calls were made.
+Focused checks passed 100 tests, the full suite passed 481, and all 29 historical bundles passed
+read-only inspection with zero issues. Shared runtime and budgets remain unchanged. Calibration
+difficulty is unmeasured. At that checkpoint, Units 6E.2 and 6F still required separate approval.
+Both were subsequently completed. Repository stabilization follows certification.
+
+Unit 6E.2 is complete as of 2026-09-08. Two independently authored held-out scenarios add ten
+instances and ten oracles. `tasks/phase3/frozen-fixtures.json` binds all three split indexes,
+shared controls, and provenance. Provider-free authoring QA validates both complete artifact
+chains without model evaluation. Focused tests passed 110, the full suite passed 491, compilation
+passed for 54 Python files, and all 29 historical bundles remained valid with zero issues.
+The local byte freeze has not yet been anchored in a commit. Independent review and certification
+were pending at that checkpoint and were subsequently completed in Unit 6F. No paid runs or Phase 4 work occurred.
 
 **Objective:** Define how memory policies will be compared before collecting experimental runs.
 
@@ -760,11 +870,50 @@ maker's conclusion.
 
 ## 13. Immediate next action
 
-Use the completed Phase 2 live replication as the entry evidence for scoping **Phase 3: Task and
-evaluation protocol**. The scope should define task families, matched instances, artifact
-contracts, evaluators, metrics, completion semantics, and pilot acceptance criteria without
-beginning memory-policy implementation. It must also decide how `produce_new` reaches the agents
-and how a delivered artifact is distinguished from a claim that prior work was completed.
+The user accepted the completed historical workload repeat on 2026-09-08. Phase 3 testing is closed
+with the documented intermittent Gemini empty-text limitation. Review the final repository audit
+and exact commit plan, commit the approved Phase 3 baseline, then prepare push readiness and the
+local external handoff report. No further paid run is needed for this testing scope.
 
-Do not implement the common memory-policy interface until the Phase 3 protocol can distinguish
-task success, runtime consensus, prior-artifact reuse, and artifact reconstruction.
+Phase 4 remains blocked until the separate pre-Phase-4 release gate is satisfied. Push and external
+transmission require separate approval. See `PHASE3_COMMIT_PLAN.md` for the proposed file boundaries.
+
+### Post-certification stabilization checkpoint (2026-09-08)
+
+The approved bounded cleanup is complete. The obsolete generic grader was retired, all ten
+aggregation/evidence tests were preserved on maintained grading, caches were removed, and normal
+memory was untracked without changing its local bytes. Re-verification passed 491 tests and all
+29 historical inspections. See `PHASE3_STABILIZATION_REPORT.md`. The requested historical
+end-of-phase workload rerun is scoped separately from the formal Phase 3 gate. Paid execution,
+commit preparation, and the remaining pre-Phase-4 release steps are still pending.
+
+The approved post-cleanup historical-workload rerun stopped after five of fifteen sessions on
+2026-09-08. All five bundles are valid, but Gemini empty-text responses caused an agent-failure
+stop. Reconciled cost is $0.1209903. A legacy study-level accounting gap omitted that stopped
+session from its aggregate total. See `PHASE3_LIVE_REPLICATION_REPORT.md`. No retry or repair is
+authorized by those results alone. The formal Phase 3 gate and incomplete workload rerun remain
+distinct, and the pre-Phase-4 release gate remains open.
+
+The subsequently approved accounting repair is complete. Future historical-harness studies retain
+known usage from stopped attempts, including when per-run metadata publication fails, and mark
+unavailable usage explicitly. Verification passed 15 focused tests, 501 full-suite tests, compilation
+of 54 Python files, CLI/import smoke checks, and 34 bundle inspections with zero issues.
+`git diff --check` passed. Original failed-batch evidence is unchanged. Gemini empty-text behavior
+and the incomplete historical workload remain separate limitations. Any paid retry requires a new
+source-bound plan and separate exact-hash approval.
+
+
+## Historical workload repeat completed (2026-09-08)
+
+The separately hash-approved repeat completed all fifteen sessions after the accounting repair.
+Study and bundle ledgers agree on $0.51707505, 691,205 tokens, and 299 completed provider operations.
+Runtime ended with twelve consensus and three budget-exhausted terminations. Three isolated Gemini
+empty-text responses recurred, each followed by a text response. Their cause remains unknown.
+All fifteen new bundles and the prior 34 passed inspection with zero issues. Normal memory and
+all 277 pre-cleanup evidence hashes are unchanged. The source fingerprint matched throughout
+execution. Reports changed only afterward, and `git diff --check` passed.
+
+See `PHASE3_LIVE_REPLICATION_REPORT.md` for exact plan, run IDs, costs, response diagnostics, and
+limitations. The historical workload is complete. This does not establish poem quality or memory-policy
+performance. The last full offline suite remains 501 passed. Commit preparation and the remaining
+pre-Phase-4 release checkpoints remain pending. No further paid run is authorized by these results.
