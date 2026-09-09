@@ -101,3 +101,158 @@ def test_run_bundles_stay_outside_legacy_log_tree(tmp_path):
     assert Path(config.experiment.run_root) == (
         PROJECT_ROOT / "data" / "runs" / "validation" / "study-one"
     )
+
+
+@pytest.fixture
+def accounting_harness(tmp_path, monkeypatch):
+    """Isolate the real orchestration/accounting path from credentials and providers."""
+    from types import SimpleNamespace
+    from scripts import run_phase2_live_validation as runner
+
+    config = load_config(PROJECT_ROOT / "config.yaml")
+    monkeypatch.setattr(runner, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(runner, "load_config", lambda path: config)
+    monkeypatch.setattr(runner, "load_dotenv", lambda path: None)
+    for name in runner.REQUIRED_API_KEYS:
+        monkeypatch.setenv(name, "offline-test-placeholder")
+    monkeypatch.setattr(runner, "build_agents", lambda *args, **kwargs: [])
+    # Recorder integrity has its own tests. This fixture isolates post-call failures
+    # while preserving the manifest identities consumed by the study harness.
+    monkeypatch.setattr(runner, "RunBundleRecorder", lambda root, manifest: SimpleNamespace(
+        manifest=manifest, bundle_path=Path(root) / manifest.run_id,
+    ))
+    return runner
+
+
+@pytest.mark.parametrize("failure", ["agent_failure", "runtime_error", "memory_boundary", "invalid_bundle", "metadata_write", "interrupt", "protected_memory"])
+def test_stopped_attempt_keeps_usage_and_prevents_successor(accounting_harness, tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    from experiment.inspection import InspectionStatus
+    from village.chat_room import TerminationReason
+
+    runner = accounting_harness
+    calls = []
+    memory_loads = []
+
+    def load_memories(names, **kwargs):
+        memory_loads.append(True)
+        count = 0 if len(memory_loads) == 1 or failure == "memory_boundary" else 1
+        return {"personal": {name: {"session_count": count} for name in names}, "shared": None}
+
+    monkeypatch.setattr(runner.memory_module, "load_all", load_memories)
+
+    class Room:
+        def __init__(self, **kwargs):
+            self.cost = kwargs["cost_controller"]
+
+        def run(self, prompt):
+            calls.append(prompt)
+            # A paid operation can finish before a later runtime/inspection failure.
+            self.cost.record("haiku", 100, 20)
+            if failure == "runtime_error":
+                raise RuntimeError("failure after recorded usage")
+            if failure == "interrupt":
+                raise KeyboardInterrupt()
+            if failure == "protected_memory":
+                memory = tmp_path / "data" / "memory"
+                memory.mkdir(parents=True)
+                (memory / "unexpected.json").write_text("{}")
+            log_dir = runner.chat_room_module.LOGS_BASE_DIR / "smoke_run_1"
+            log_dir.mkdir(parents=True)
+            (log_dir / "session_synthetic.jsonl").write_text("{}\n")
+            return SimpleNamespace(
+                termination_reason=TerminationReason.CONSENSUS if failure == "metadata_write" else TerminationReason.AGENT_FAILURES,
+                completed_rounds=1,
+            )
+
+    monkeypatch.setattr(runner, "ChatRoom", Room)
+    valid = failure != "invalid_bundle"
+    monkeypatch.setattr(runner, "inspect_run_bundle", lambda path: SimpleNamespace(
+        valid=valid, status=InspectionStatus.VALID if valid else InspectionStatus.INVALID,
+        to_dict=lambda: {"status": "valid" if valid else "invalid"},
+    ))
+    original_write = runner._write_json
+
+    def write(path, payload):
+        if failure == "metadata_write" and path.parent.name == "run_metadata":
+            raise OSError("metadata publication failed")
+        original_write(path, payload)
+
+    monkeypatch.setattr(runner, "_write_json", write)
+    output = tmp_path / "study"
+    exit_code = runner.run_validation(output, 1.25)
+    study = json.loads((output / "study_manifest.json").read_text())
+    assert exit_code == (130 if failure == "interrupt" else 2)
+    assert len(calls) == 1
+    assert study["status"] == ("interrupted" if failure == "interrupt" else "stopped")
+    assert study["total_estimated_cost_usd"] == pytest.approx(0.0002)
+    assert study["usage_accounting_complete"] is True
+    (attempt,) = study["run_attempts"]
+    assert attempt["usage"]["total_input_tokens"] == 100
+    assert attempt["usage"]["total_output_tokens"] == 20
+    if failure == "metadata_write":
+        assert attempt["metadata_path"] is None
+        assert study["run_records"] == []
+        assert attempt["validation_status"] == "completed"
+    else:
+        assert attempt["validation_status"] == "stopped"
+        assert len(study["run_records"]) == 1
+        record = json.loads((output / study["run_records"][0]).read_text())
+        assert record["usage"] == attempt["usage"]
+    expected_inspection = {"agent_failure": "valid", "invalid_bundle": "invalid", "metadata_write": "valid"}.get(failure, "not_checked")
+    assert attempt["inspection_status"] == expected_inspection
+
+
+def test_successful_attempt_is_counted_once_before_next_cost_gate(accounting_harness, tmp_path, monkeypatch):
+    runner = accounting_harness
+    calls = []
+
+    def run_one(spec, *, attempt_record, **kwargs):
+        calls.append(spec.label)
+        attempt_record.update(
+            validation_status="completed", inspection_status="valid",
+            usage={"estimated_cost_usd": 0.2}, completed_rounds=1,
+        )
+        return attempt_record
+
+    monkeypatch.setattr(runner, "_run_one", run_one)
+    output = tmp_path / "study"
+    assert runner.run_validation(output, 0.1) == 2
+    study = json.loads((output / "study_manifest.json").read_text())
+    assert calls == ["smoke_run_1"]
+    assert study["total_estimated_cost_usd"] == 0.2
+    assert len(study["run_records"]) == len(study["run_attempts"]) == 1
+    assert "stop threshold" in study["stop_reason"]
+
+
+def test_unavailable_attempt_usage_is_not_reported_as_known_zero(accounting_harness, tmp_path, monkeypatch):
+    runner = accounting_harness
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("stopped before accounting was available")
+
+    monkeypatch.setattr(runner, "_run_one", unavailable)
+    output = tmp_path / "study"
+    assert runner.run_validation(output, 1.25) == 2
+    study = json.loads((output / "study_manifest.json").read_text())
+    assert study["usage_accounting_complete"] is False
+    assert study["run_attempts"][0]["usage"] is None
+    assert study["run_attempts"][0]["inspection_status"] == "not_checked"
+
+
+def test_execution_time_guard_stop_retains_completed_call_cost(accounting_harness, tmp_path, monkeypatch):
+    runner = accounting_harness
+
+    def guarded_run(spec, *, attempt_record, **kwargs):
+        attempt_record.update(validation_status="completed", inspection_status="valid",
+                              usage={"estimated_cost_usd": 0.2})
+        raise ValidationStop("Approved source state changed after session")
+
+    monkeypatch.setattr(runner, "_run_one", guarded_run)
+    output = tmp_path / "study"
+    assert runner.run_validation(output, 1.25) == 2
+    study = json.loads((output / "study_manifest.json").read_text())
+    assert study["total_estimated_cost_usd"] == 0.2
+    assert len(study["run_attempts"]) == 1
+    assert study["run_attempts"][0]["validation_status"] == "stopped"
+    assert "source state changed" in study["stop_reason"]

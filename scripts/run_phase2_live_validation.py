@@ -266,12 +266,20 @@ def _run_one(
     output_root: Path,
     experiment_id: str,
     protected_memory_hashes: dict[str, str],
+    attempt_record: dict[str, Any],
 ) -> dict[str, Any]:
     """Execute, inspect, and snapshot one paid production session.
 
+    Args:
+        spec: Session identity and expected memory boundary.
+        output_root: Fresh study output directory.
+        experiment_id: Identity shared by this batch.
+        protected_memory_hashes: Exact normal-memory bytes that must remain unchanged.
+        attempt_record: Caller-owned record updated even when execution raises.
+
     Returns:
-        Structured metadata containing lifecycle, usage, memory, bundle, and
-        artifact references for the completed run.
+        Structured metadata for a completed run. The caller-owned attempt also
+        retains known usage and inspection state for stopped runs.
 
     Why:
         Every paid call must occur after recorder construction, and every next
@@ -293,118 +301,133 @@ def _run_one(
     agent_names = [item.name for item in active_configs]
     cost_controller = CostController(config=config, agent_names=agent_names)
 
-    manifest = main_module._build_run_manifest(config, spec.prompt)
-    manifest = replace(
-        manifest,
-        identity=replace(manifest.identity, trial_id=spec.trial_id),
-    )
-    recorder = RunBundleRecorder(config.experiment.run_root, manifest)
-    memories_before = memory_module.load_all(agent_names, recorder=recorder)
-    counts_before = _memory_counts(memories_before, agent_names)
-    _validate_memory_boundary(
-        counts_before,
-        spec.expected_prior_count,
-        boundary=f"{spec.label} startup",
-    )
-
     try:
-        agents = build_agents(
-            config,
-            recorder=recorder,
-            cost_estimator=cost_controller.estimate_cost,
-            usage_recorder=cost_controller.record,
+        manifest = main_module._build_run_manifest(config, spec.prompt)
+        manifest = replace(
+            manifest,
+            identity=replace(manifest.identity, trial_id=spec.trial_id),
         )
-    except Exception as exc:
-        main_module._finalize_startup_failure(recorder, exc)
-        raise
+        recorder = RunBundleRecorder(config.experiment.run_root, manifest)
+        attempt_record.update(
+            run_id=manifest.run_id,
+            task_instance_id=manifest.identity.task_instance_id,
+            bundle_path=str(recorder.bundle_path.relative_to(PROJECT_ROOT)),
+        )
+        memories_before = memory_module.load_all(agent_names, recorder=recorder)
+        counts_before = _memory_counts(memories_before, agent_names)
+        _validate_memory_boundary(
+            counts_before,
+            spec.expected_prior_count,
+            boundary=f"{spec.label} startup",
+        )
 
-    room = ChatRoom(
-        agents=agents,
-        cost_controller=cost_controller,
-        config=config,
-        memories=memories_before,
-        recorder=recorder,
-    )
-    original_console = display_module._console
-    try:
-        with transcript_path.open("w", encoding="utf-8") as transcript:
-            display_module._console = Console(
-                file=transcript,
-                force_terminal=False,
-                width=120,
+        try:
+            agents = build_agents(
+                config,
+                recorder=recorder,
+                cost_estimator=cost_controller.estimate_cost,
+                usage_recorder=cost_controller.record,
             )
-            state = room.run(spec.prompt)
+        except Exception as exc:
+            main_module._finalize_startup_failure(recorder, exc)
+            raise
+
+        room = ChatRoom(
+            agents=agents,
+            cost_controller=cost_controller,
+            config=config,
+            memories=memories_before,
+            recorder=recorder,
+        )
+        original_console = display_module._console
+        try:
+            with transcript_path.open("w", encoding="utf-8") as transcript:
+                display_module._console = Console(
+                    file=transcript,
+                    force_terminal=False,
+                    width=120,
+                )
+                state = room.run(spec.prompt)
+        finally:
+            display_module._console = original_console
+
+        memories_after = memory_module.load_all(agent_names)
+        counts_after = _memory_counts(memories_after, agent_names)
+        _validate_memory_boundary(
+            counts_after,
+            spec.expected_prior_count + 1,
+            boundary=f"{spec.label} shutdown",
+        )
+        if hash_tree(PROJECT_ROOT / "data" / "memory") != protected_memory_hashes:
+            raise ValidationStop("Normal project memory changed during isolated validation.")
+
+        bundle_path = recorder.bundle_path
+        inspection = inspect_run_bundle(bundle_path)
+        attempt_record["inspection_status"] = inspection.status.value
+        inspection_path = output_root / "inspections" / f"{spec.label}.json"
+        _write_json(inspection_path, inspection.to_dict())
+        if not inspection.valid:
+            raise ValidationStop(
+                f"Phase 2 bundle inspection failed for {spec.label}: "
+                f"{inspection.status.value}."
+            )
+
+        snapshot_path = output_root / "memory_snapshots" / spec.label
+        if memory_dir.exists():
+            shutil.copytree(memory_dir, snapshot_path)
+        legacy_log_dir = output_root / "session_logs" / spec.label
+        legacy_logs = sorted(legacy_log_dir.glob("session_*.jsonl"))
+        if len(legacy_logs) != 1:
+            raise ValidationStop(
+                f"Expected one legacy log for {spec.label}, found {len(legacy_logs)}."
+            )
+
+        usage = _usage_payload(cost_controller)
+        record = {
+            "spec": asdict(spec),
+            "run_id": manifest.run_id,
+            "task_instance_id": manifest.identity.task_instance_id,
+            "started_at": manifest.lifecycle.started_at,
+            "finished_at": recorder.manifest.lifecycle.finished_at,
+            "termination_reason": (
+                state.termination_reason.value if state.termination_reason else None
+            ),
+            "completed_rounds": state.completed_rounds,
+            "memory_before": counts_before,
+            "memory_after": counts_after,
+            "usage": usage,
+            "bundle_path": str(bundle_path.relative_to(PROJECT_ROOT)),
+            "inspection_path": str(inspection_path.relative_to(output_root)),
+            "legacy_log": str(legacy_logs[0].relative_to(output_root)),
+            "memory_snapshot": str(snapshot_path.relative_to(output_root)),
+            "terminal_transcript": str(transcript_path.relative_to(output_root)),
+        }
+        attempt_record.update(record)
+        if state.termination_reason in {
+            TerminationReason.AGENT_FAILURES,
+            TerminationReason.ERROR,
+            TerminationReason.INTERRUPTED,
+        }:
+            raise ValidationStop(
+                f"Unsafe termination in {spec.label}: {state.termination_reason.value}."
+            )
+        if any(
+            item["silence_reason"] == "provider_failures"
+            for item in usage["per_agent"].values()
+        ):
+            raise ValidationStop(f"A provider failed permanently in {spec.label}.")
+        if state.termination_reason is TerminationReason.TURN_LIMIT:
+            raise ValidationStop(
+                f"{spec.label} reached the ten-round limit and needs review before continuing."
+            )
+        attempt_record["validation_status"] = "completed"
+        return record
     finally:
-        display_module._console = original_console
-
-    memories_after = memory_module.load_all(agent_names)
-    counts_after = _memory_counts(memories_after, agent_names)
-    _validate_memory_boundary(
-        counts_after,
-        spec.expected_prior_count + 1,
-        boundary=f"{spec.label} shutdown",
-    )
-    if hash_tree(PROJECT_ROOT / "data" / "memory") != protected_memory_hashes:
-        raise ValidationStop("Normal project memory changed during isolated validation.")
-
-    bundle_path = recorder.bundle_path
-    inspection = inspect_run_bundle(bundle_path)
-    inspection_path = output_root / "inspections" / f"{spec.label}.json"
-    _write_json(inspection_path, inspection.to_dict())
-    if not inspection.valid:
-        raise ValidationStop(
-            f"Phase 2 bundle inspection failed for {spec.label}: "
-            f"{inspection.status.value}."
-        )
-
-    snapshot_path = output_root / "memory_snapshots" / spec.label
-    if memory_dir.exists():
-        shutil.copytree(memory_dir, snapshot_path)
-    legacy_log_dir = output_root / "session_logs" / spec.label
-    legacy_logs = sorted(legacy_log_dir.glob("session_*.jsonl"))
-    if len(legacy_logs) != 1:
-        raise ValidationStop(
-            f"Expected one legacy log for {spec.label}, found {len(legacy_logs)}."
-        )
-
-    usage = _usage_payload(cost_controller)
-    record = {
-        "spec": asdict(spec),
-        "run_id": manifest.run_id,
-        "task_instance_id": manifest.identity.task_instance_id,
-        "started_at": manifest.lifecycle.started_at,
-        "finished_at": recorder.manifest.lifecycle.finished_at,
-        "termination_reason": (
-            state.termination_reason.value if state.termination_reason else None
-        ),
-        "completed_rounds": state.completed_rounds,
-        "memory_before": counts_before,
-        "memory_after": counts_after,
-        "usage": usage,
-        "bundle_path": str(bundle_path.relative_to(PROJECT_ROOT)),
-        "inspection_path": str(inspection_path.relative_to(output_root)),
-        "legacy_log": str(legacy_logs[0].relative_to(output_root)),
-        "memory_snapshot": str(snapshot_path.relative_to(output_root)),
-        "terminal_transcript": str(transcript_path.relative_to(output_root)),
-    }
-    if state.termination_reason in {
-        TerminationReason.AGENT_FAILURES,
-        TerminationReason.ERROR,
-        TerminationReason.INTERRUPTED,
-    }:
-        raise ValidationStop(
-            f"Unsafe termination in {spec.label}: {state.termination_reason.value}."
-        )
-    if any(
-        item["silence_reason"] == "provider_failures"
-        for item in usage["per_agent"].values()
-    ):
-        raise ValidationStop(f"A provider failed permanently in {spec.label}.")
-    if state.termination_reason is TerminationReason.TURN_LIMIT:
-        raise ValidationStop(
-            f"{spec.label} reached the ten-round limit and needs review before continuing."
-        )
-    return record
+        # Account before unwinding: successful provider calls can precede a runtime,
+        # memory, inspection, or metadata error. Never infer zero from a missing file.
+        attempt_record["usage"] = _usage_payload(cost_controller)
+        if attempt_record["validation_status"] == "started":
+            attempt_record["validation_status"] = "stopped"
 
 
 def run_validation(output_root: Path, max_estimated_cost_usd: float) -> int:
@@ -438,7 +461,7 @@ def run_validation(output_root: Path, max_estimated_cost_usd: float) -> int:
     specs = build_run_specs()
     protected_memory_hashes = hash_tree(PROJECT_ROOT / "data" / "memory")
     study = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "experiment_id": experiment_id,
         "started_at": _utc_now(),
         "finished_at": None,
@@ -459,6 +482,8 @@ def run_validation(output_root: Path, max_estimated_cost_usd: float) -> int:
         "normal_memory_hashes_before": protected_memory_hashes,
         "normal_memory_hashes_after": None,
         "run_records": [],
+        "run_attempts": [],
+        "usage_accounting_complete": True,
         "total_estimated_cost_usd": 0.0,
     }
     study_path = output_root / "study_manifest.json"
@@ -479,19 +504,52 @@ def run_validation(output_root: Path, max_estimated_cost_usd: float) -> int:
                 f"with {spec.expected_prior_count} prior personal session(s).",
                 flush=True,
             )
-            record = _run_one(
-                spec,
-                output_root=output_root,
-                experiment_id=experiment_id,
-                protected_memory_hashes=protected_memory_hashes,
-            )
-            record_path = output_root / "run_metadata" / f"{spec.label}.json"
-            _write_json(record_path, record)
-            study["run_records"].append(str(record_path.relative_to(output_root)))
-            study["total_estimated_cost_usd"] += record["usage"][
-                "estimated_cost_usd"
-            ]
-            _write_json(study_path, study)
+            attempt = {
+                "spec": asdict(spec),
+                "validation_status": "started",
+                "inspection_status": "not_checked",
+                "run_id": None,
+                "bundle_path": None,
+                "usage": None,
+            }
+            try:
+                record = _run_one(
+                    spec,
+                    output_root=output_root,
+                    experiment_id=experiment_id,
+                    protected_memory_hashes=protected_memory_hashes,
+                    attempt_record=attempt,
+                )
+            except BaseException:
+                # An execution-time source guard may stop after the session returns.
+                attempt["validation_status"] = "stopped"
+                raise
+            finally:
+                if attempt["validation_status"] == "started":
+                    attempt["validation_status"] = "stopped"
+                usage = attempt["usage"]
+                if usage is None:
+                    study["usage_accounting_complete"] = False
+                else:
+                    study["total_estimated_cost_usd"] += usage["estimated_cost_usd"]
+                summary = {
+                    "label": spec.label,
+                    "run_id": attempt["run_id"],
+                    "bundle_path": attempt["bundle_path"],
+                    "validation_status": attempt["validation_status"],
+                    "inspection_status": attempt["inspection_status"],
+                    "usage": usage,
+                    "metadata_path": None,
+                }
+                study["run_attempts"].append(summary)
+                # Account in memory before publishing. If metadata publication fails,
+                # the outer finalizer can still persist this attempt and known usage.
+                record_path = output_root / "run_metadata" / f"{spec.label}.json"
+                _write_json(record_path, attempt)
+                relative_record = str(record_path.relative_to(output_root))
+                summary["metadata_path"] = relative_record
+                study["run_records"].append(relative_record)
+                _write_json(study_path, study)
             print(
                 f"[{index}/{len(specs)}] Completed {spec.label}: "
                 f"{record['completed_rounds']} round(s), "
