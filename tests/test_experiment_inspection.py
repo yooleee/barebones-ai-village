@@ -8,18 +8,28 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from experiment.artifacts import capture_canonical_json_submission
 from experiment.inspection import InspectionStatus, cli_main, inspect_run_bundle
-from experiment.recorder import RunBundleRecorder, write_outcome
+from experiment.recorder import RunBundleRecorder, write_grader_result, write_outcome
 from experiment.schema import (
     ArtifactDisposition,
     ArtifactReference,
+    ArtifactRole,
+    ConditionBlindingStatus,
+    CriterionResult,
+    CriterionStatus,
     EvaluationStatus,
+    EvaluationUsage,
     EvaluatorIdentity,
     EventType,
+    GraderResult,
+    GraderStatus,
+    GraderType,
     LifecycleSummary,
     OutcomeRecord,
     RunState,
     TerminationReason,
+    TaskSemantic,
 )
 from main import _build_run_manifest
 from village.config import load_config
@@ -30,7 +40,12 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _bundle(tmp_path: Path, *, finalize: bool = True) -> RunBundleRecorder:
+def _bundle(
+    tmp_path: Path,
+    *,
+    finalize: bool = True,
+    artifact_message: str | None = None,
+) -> RunBundleRecorder:
     """Create a minimal internally consistent bundle for mutation-based checks."""
     manifest = _build_run_manifest(
         load_config("config.yaml"),
@@ -87,6 +102,18 @@ def _bundle(tmp_path: Path, *, finalize: bool = True) -> RunBundleRecorder:
         actor_id="haiku",
         operation_id="model-1",
     )
+    if artifact_message is not None:
+        capture_canonical_json_submission(
+            recorder,
+            artifact_message,
+            role=ArtifactRole.PRIMARY_DELIVERABLE,
+            semantic=TaskSemantic.PRODUCE_NEW,
+            media_type="application/json",
+            serialization_version="canonical-json-1",
+            producing_event_index=4,
+            operation_id="model-1",
+            actor_id="haiku",
+        )
     if not finalize:
         recorder.close()
         return recorder
@@ -152,6 +179,87 @@ def test_valid_finished_bundle_has_bounded_complete_summary(tmp_path):
     assert report.outcome_status is None
     assert report.issues == ()
     assert "Artifact complete" not in json.dumps(report.to_dict())
+
+
+def test_intermediate_grader_usage_is_inspected_outside_runtime_totals(tmp_path):
+    """A result may precede aggregation and must retain separate usage fields."""
+    recorder = _bundle(tmp_path)
+    identity = recorder.manifest.identity
+    result = GraderResult(
+        result_id="11111111-1111-4111-8111-111111111111",
+        run_id=recorder.manifest.run_id,
+        task_definition_id=identity.task_definition_id,
+        task_definition_version=identity.task_definition_version or "1.0",
+        task_instance_id=identity.task_instance_id,
+        oracle_version="1.0",
+        oracle_source_fixture_hash="c" * 64,
+        evaluator=EvaluatorIdentity("human-review", "human_rubric", "1.0"),
+        grader_type=GraderType.HUMAN_RUBRIC,
+        evaluated_at=_utc_now(),
+        status=GraderStatus.PASSED,
+        artifact_ids=[],
+        criteria=[
+            CriterionResult(
+                criterion_id="clarity",
+                critical=False,
+                status=CriterionStatus.PASSED,
+                evidence_references=["manifest.json"],
+                score=2,
+            )
+        ],
+        metrics={},
+        evidence_event_indices=[],
+        missing_evidence=[],
+        invalid_evidence=[],
+        latency_ms=12,
+        usage=EvaluationUsage(
+            provider_calls=1,
+            input_tokens=20,
+            output_tokens=5,
+            estimated_cost_usd=0.001,
+        ),
+        condition_blinding=ConditionBlindingStatus.BLINDED,
+    )
+    write_grader_result(recorder.bundle_path, result)
+
+    report = inspect_run_bundle(recorder.bundle_path)
+
+    assert report.status is InspectionStatus.VALID
+    assert report.grader_results == 1
+    assert report.evaluation_provider_calls == 1
+    assert report.evaluation_input_tokens == 20
+    assert report.evaluation_output_tokens == 5
+
+
+def test_terminal_purpose_usage_must_reconcile_with_provider_operations(tmp_path):
+    """The inspector should reject purpose totals that disagree with call evidence."""
+    recorder = _bundle(tmp_path)
+    _rewrite_event_payload(
+        recorder,
+        5,
+        provider_usage_by_purpose={
+            "inference": {
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+            "shutdown": {
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+            "evaluation": {
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+        },
+    )
+
+    assert "purpose_usage_mismatch" in _issue_codes(recorder)
 
 
 def test_running_bundle_is_a_valid_incomplete_prefix(tmp_path):
@@ -231,6 +339,57 @@ def test_local_artifact_hash_is_recomputed(tmp_path):
 
     assert report.status is InspectionStatus.INVALID
     assert "artifact_hash_mismatch" in {issue.code for issue in report.issues}
+
+
+def test_captured_artifact_bytes_and_provenance_are_inspected(tmp_path):
+    """A valid captured artifact should appear only as bounded disposition counts."""
+    recorder = _bundle(
+        tmp_path,
+        artifact_message=(
+            "[ARTIFACT_SUBMISSION]\n{\"answer\":42}\n"
+            "[/ARTIFACT_SUBMISSION]"
+        ),
+    )
+
+    report = inspect_run_bundle(recorder.bundle_path)
+
+    assert report.status is InspectionStatus.VALID
+    assert report.artifacts_captured == 1
+    assert report.artifact_dispositions == {"produced": 1}
+    assert "answer" not in json.dumps(report.to_dict())
+
+
+def test_tampered_captured_artifact_invalidates_bundle(tmp_path):
+    """Inspector recomputation must detect changes made after capture."""
+    recorder = _bundle(
+        tmp_path,
+        artifact_message=(
+            "[ARTIFACT_SUBMISSION]\n{\"answer\":42}\n"
+            "[/ARTIFACT_SUBMISSION]"
+        ),
+    )
+    artifact_path = next(recorder.artifacts_path.glob("*.json"))
+    artifact_path.write_bytes(b'{"answer":41}\n')
+
+    report = inspect_run_bundle(recorder.bundle_path)
+
+    assert report.status is InspectionStatus.INVALID
+    assert "captured_artifact_hash_mismatch" in {
+        issue.code for issue in report.issues
+    }
+
+
+def test_orphan_artifact_file_is_not_silently_adopted(tmp_path):
+    """A file without a capture event cannot become experimental evidence."""
+    recorder = _bundle(tmp_path)
+    (recorder.artifacts_path / "unrecorded.json").write_text(
+        "{}\n", encoding="utf-8"
+    )
+
+    report = inspect_run_bundle(recorder.bundle_path)
+
+    assert report.status is InspectionStatus.INVALID
+    assert "orphan_artifact_file" in {issue.code for issue in report.issues}
 
 
 def test_forbidden_secret_field_name_is_reported_without_its_value(tmp_path):

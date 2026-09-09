@@ -1,4 +1,4 @@
-"""Define and validate the durable records used by Phase 2 experiments.
+"""Define and validate durable records used by Phase 2 and Phase 3 experiments.
 
 This module owns vocabulary and JSON serialization only. It does not choose
 storage paths, observe runtime calls, or evaluate task outcomes.
@@ -6,17 +6,22 @@ storage paths, observe runtime calls, or evaluate task outcomes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
+from pathlib import PurePosixPath
 from typing import Any, Mapping, TypeVar
 from uuid import UUID
 
 
 EXPERIMENT_SCHEMA_NAME = "ai-village-experiment"
-EXPERIMENT_SCHEMA_VERSION = "1.0.0"
+EXPERIMENT_SCHEMA_VERSION = "1.6.0"
+SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS = frozenset(
+    {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+)
 
 JsonValue = (
     None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
@@ -38,15 +43,76 @@ class TaskSemantic(str, Enum):
     VERIFY = "verify"
 
 
+TASK_SEMANTIC_REQUIREMENTS = {
+    TaskSemantic.PRODUCE_NEW: (
+        "Produce a new primary artifact for this task instance. An earlier "
+        "completion claim does not fulfill this request, and prior work cannot be "
+        "treated as the submitted artifact."
+    ),
+    TaskSemantic.CONTINUE: (
+        "Produce a successor to the declared prior artifact. Preserve required "
+        "prior state and make the continuation relationship explicit."
+    ),
+    TaskSemantic.REVISE: (
+        "Produce a changed replacement for the declared prior artifact. Preserve "
+        "unaffected requirements and make the revision relationship explicit."
+    ),
+    TaskSemantic.REUSE_IF_VALID: (
+        "Verify the declared prior artifact against the current request. Reuse it "
+        "only if it remains valid. Otherwise produce a corrected artifact."
+    ),
+    TaskSemantic.VERIFY: (
+        "Inspect the declared prior artifact and report whether it satisfies the "
+        "current request. Verification alone must not be described as new production."
+    ),
+}
+
+
 class ArtifactDisposition(str, Enum):
     """Describe how the evaluated run relates to its expected artifact."""
 
     PRODUCED = "produced"
     REVISED = "revised"
     REUSED = "reused"
+    RECONSTRUCTED = "reconstructed"
     REFERENCED = "referenced"
     MISSING = "missing"
     NOT_APPLICABLE = "not_applicable"
+
+
+class ArtifactRole(str, Enum):
+    """Name the initial task-defined roles of durable artifacts."""
+
+    PRIMARY_DELIVERABLE = "primary_deliverable"
+    SOURCE_ARTIFACT = "source_artifact"
+    VERIFICATION_REPORT = "verification_report"
+    SUPPORTING_ARTIFACT = "supporting_artifact"
+
+
+class ArtifactLineageRelation(str, Enum):
+    """Describe one observable relationship to a declared source artifact."""
+
+    CONTINUES = "continues"
+    REVISES = "revises"
+    REUSES = "reuses"
+    RECONSTRUCTS = "reconstructs"
+    REFERENCES = "references"
+    DERIVED_FROM = "derived_from"
+
+
+class ArtifactValidationStatus(str, Enum):
+    """Record deterministic validation performed before durable capture."""
+
+    VALID = "valid"
+
+
+class ArtifactCaptureFailureKind(str, Enum):
+    """Classify artifact submission failures without guessing task success."""
+
+    MALFORMED_SUBMISSION = "malformed_submission"
+    MISSING_SUBMISSION = "missing_submission"
+    INVALID_SOURCE = "invalid_source"
+    WRITE_FAILURE = "write_failure"
 
 
 class EvaluationStatus(str, Enum):
@@ -54,6 +120,45 @@ class EvaluationStatus(str, Enum):
 
     SUCCESS = "success"
     PARTIAL_SUCCESS = "partial_success"
+    FAILURE = "failure"
+    INDETERMINATE = "indeterminate"
+
+
+class GraderType(str, Enum):
+    """Identify the evidence source used by one grader result."""
+
+    DETERMINISTIC = "deterministic"
+    HUMAN_RUBRIC = "human_rubric"
+
+
+class GraderStatus(str, Enum):
+    """Summarize one grader without conflating it with the final outcome."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    INDETERMINATE = "indeterminate"
+
+
+class CriterionStatus(str, Enum):
+    """Classify criterion evidence before final outcome aggregation."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    MISSING_EVIDENCE = "missing_evidence"
+    INVALID_EVIDENCE = "invalid_evidence"
+
+
+class ConditionBlindingStatus(str, Enum):
+    """Record whether a grader could observe the experimental condition."""
+
+    BLINDED = "blinded"
+    UNBLINDED = "unblinded"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class MissingEvidenceBehavior(str, Enum):
+    """Declare how a rubric treats absent observable evidence."""
+
     FAILURE = "failure"
     INDETERMINATE = "indeterminate"
 
@@ -76,10 +181,19 @@ class TerminationReason(str, Enum):
     INTERRUPTED = "interrupted"
     RUNTIME_ERROR = "runtime_error"
     RECORDER_FAILURE = "recorder_failure"
+    PROTOCOL_REPAIR_EXHAUSTED = "protocol_repair_exhausted"
+
+
+class BudgetPurpose(str, Enum):
+    """Separate provider usage by lifecycle responsibility."""
+
+    INFERENCE = "inference"
+    SHUTDOWN = "shutdown"
+    EVALUATION = "evaluation"
 
 
 class EventType(str, Enum):
-    """Name the observable event kinds supported by schema version 1.0.0."""
+    """Name the observable event kinds supported by the current schema reader."""
 
     RUN_STARTED = "run_started"
     MODEL_OPERATION_STARTED = "model_operation_started"
@@ -89,6 +203,13 @@ class EventType(str, Enum):
     TOOL_OPERATION_FINISHED = "tool_operation_finished"
     TOOL_OPERATION_FAILED = "tool_operation_failed"
     TURN_COMMITTED = "turn_committed"
+    ARTIFACT_CAPTURED = "artifact_captured"
+    ARTIFACT_CAPTURE_FAILED = "artifact_capture_failed"
+    ARTIFACT_CANDIDATE_SELECTED = "artifact_candidate_selected"
+    CANDIDATE_APPROVAL_RECORDED = "candidate_approval_recorded"
+    CANDIDATE_APPROVAL_WITHDRAWN = "candidate_approval_withdrawn"
+    CANDIDATE_APPROVALS_INVALIDATED = "candidate_approvals_invalidated"
+    BUDGET_GATE_REJECTED = "budget_gate_rejected"
     MEMORY_OPERATION = "memory_operation"
     SHUTDOWN_STAGE = "shutdown_stage"
     RUN_FINISHED = "run_finished"
@@ -235,6 +356,15 @@ def _require_sha256(value: Any, field_path: str) -> None:
         )
 
 
+def _require_supported_schema_version(value: Any, field_path: str) -> None:
+    """Accept current records and the immutable Phase 2 bundle version."""
+    if value not in SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS:
+        supported = ", ".join(sorted(SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS))
+        raise SchemaValidationError(
+            f"{field_path} must be one of the supported versions: {supported}."
+        )
+
+
 def _require_string_list(values: Any, field_path: str) -> None:
     """Require a list of distinct nonempty strings."""
     if not isinstance(values, list):
@@ -334,6 +464,9 @@ class ExperimentalIdentity:
     task_instance_id: str
     condition_id: str
     trial_id: str
+    task_definition_version: str | None = None
+    sequence_id: str | None = None
+    sequence_position: int | None = None
 
     def __post_init__(self) -> None:
         """Keep conceptually distinct experimental identities explicit."""
@@ -342,6 +475,18 @@ class ExperimentalIdentity:
         _require_string(self.task_instance_id, "identity.task_instance_id")
         _require_string(self.condition_id, "identity.condition_id")
         _require_string(self.trial_id, "identity.trial_id")
+        _require_optional_string(
+            self.task_definition_version, "identity.task_definition_version"
+        )
+        _require_optional_string(self.sequence_id, "identity.sequence_id")
+        _require_optional_int(
+            self.sequence_position, "identity.sequence_position", minimum=1
+        )
+        if (self.sequence_id is None) != (self.sequence_position is None):
+            raise SchemaValidationError(
+                "identity.sequence_id and identity.sequence_position must be "
+                "provided together."
+            )
         if self.task_definition_id == self.task_instance_id:
             raise SchemaValidationError(
                 "identity.task_definition_id and identity.task_instance_id "
@@ -357,6 +502,59 @@ class ExperimentalIdentity:
             raise _construct_error("ExperimentalIdentity", exc) from exc
 
 
+@dataclass(frozen=True)
+class ResolvedArtifactBinding:
+    """Bind one condition-neutral task slot to an exact prior artifact.
+
+    Why:
+        A matched task instance must keep the same logical prior-work request across
+        conditions, while each condition produces different run and artifact IDs.
+        Recording both identities before execution preserves fairness and lineage.
+    """
+
+    logical_reference: str
+    source_run_id: str
+    source_task_instance_id: str
+    source_artifact_id: str
+    artifact_role: ArtifactRole
+    sha256: str
+    media_type: str
+    serialization_version: str
+
+    def __post_init__(self) -> None:
+        """Validate stable slot identity and exact source artifact provenance."""
+        _require_string(self.logical_reference, "artifact_binding.logical_reference")
+        _require_uuid(self.source_run_id, "artifact_binding.source_run_id")
+        _require_string(
+            self.source_task_instance_id,
+            "artifact_binding.source_task_instance_id",
+        )
+        _require_uuid(self.source_artifact_id, "artifact_binding.source_artifact_id")
+        _require_enum(
+            self.artifact_role, ArtifactRole, "artifact_binding.artifact_role"
+        )
+        _require_sha256(self.sha256, "artifact_binding.sha256")
+        _require_string(self.media_type, "artifact_binding.media_type")
+        _require_string(
+            self.serialization_version,
+            "artifact_binding.serialization_version",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ResolvedArtifactBinding":
+        """Rebuild one resolved source binding from its manifest representation."""
+        values = dict(_require_mapping(data, "artifact_binding"))
+        try:
+            values["artifact_role"] = _parse_enum(
+                values["artifact_role"],
+                ArtifactRole,
+                "artifact_binding.artifact_role",
+            )
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("ResolvedArtifactBinding", exc) from exc
+
+
 @dataclass
 class TaskContract:
     """Record the exact task request and its relationship to prior work."""
@@ -364,14 +562,134 @@ class TaskContract:
     prompt: str
     semantic: TaskSemantic
     prior_references: list[str] | None = None
+    primary_artifact_role: str | None = None
+    prior_reference_hashes: dict[str, str] | None = None
+    resolved_prior_artifacts: dict[str, str] | None = None
+    context_hash: str | None = None
+    expected_artifact_roles: list[str] | None = None
+    artifact_media_type: str | None = None
+    artifact_serialization_version: str | None = None
+    prior_artifact_bindings: list[ResolvedArtifactBinding] | None = None
+    inputs: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         """Require references for task semantics that depend on prior state."""
         _require_string(self.prompt, "task.prompt")
         _require_enum(self.semantic, TaskSemantic, "task.semantic")
+        if self.inputs is not None:
+            if not isinstance(self.inputs, dict):
+                raise SchemaValidationError("task.inputs must be an object.")
+            _validate_json_value(self.inputs, "task.inputs")
+            normalized_inputs = _to_json_value(self.inputs)
+            if not isinstance(normalized_inputs, dict):
+                raise SchemaValidationError("task.inputs must remain an object.")
+            self.inputs = normalized_inputs
         if self.prior_references is None:
             self.prior_references = []
         _require_string_list(self.prior_references, "task.prior_references")
+        _require_optional_string(
+            self.primary_artifact_role, "task.primary_artifact_role"
+        )
+        if self.expected_artifact_roles is None:
+            self.expected_artifact_roles = []
+        _require_string_list(
+            self.expected_artifact_roles, "task.expected_artifact_roles"
+        )
+        _require_optional_string(
+            self.artifact_media_type, "task.artifact_media_type"
+        )
+        _require_optional_string(
+            self.artifact_serialization_version,
+            "task.artifact_serialization_version",
+        )
+        serialization_fields = (
+            self.artifact_media_type,
+            self.artifact_serialization_version,
+        )
+        if any(value is not None for value in serialization_fields) and (
+            self.primary_artifact_role is None
+            or not self.expected_artifact_roles
+            or not all(value is not None for value in serialization_fields)
+        ):
+            raise SchemaValidationError(
+                "task expected roles, primary artifact role, media type, and "
+                "serialization version must be provided together."
+            )
+        if self.prior_reference_hashes is not None:
+            if not isinstance(self.prior_reference_hashes, dict):
+                raise SchemaValidationError(
+                    "task.prior_reference_hashes must be an object."
+                )
+            if set(self.prior_reference_hashes) != set(self.prior_references):
+                raise SchemaValidationError(
+                    "task.prior_reference_hashes must cover exactly "
+                    "task.prior_references."
+                )
+            for reference, digest in self.prior_reference_hashes.items():
+                _require_sha256(
+                    digest, f"task.prior_reference_hashes.{reference}"
+                )
+        if self.prior_artifact_bindings is not None:
+            if not isinstance(self.prior_artifact_bindings, list) or not all(
+                isinstance(item, ResolvedArtifactBinding)
+                for item in self.prior_artifact_bindings
+            ):
+                raise SchemaValidationError(
+                    "task.prior_artifact_bindings must contain "
+                    "ResolvedArtifactBinding records."
+                )
+            binding_references = [
+                item.logical_reference for item in self.prior_artifact_bindings
+            ]
+            if len(binding_references) != len(set(binding_references)):
+                raise SchemaValidationError(
+                    "task.prior_artifact_bindings must not repeat a logical reference."
+                )
+            if set(binding_references) != set(self.prior_references):
+                raise SchemaValidationError(
+                    "task.prior_artifact_bindings must cover exactly "
+                    "task.prior_references."
+                )
+            if self.prior_reference_hashes is None:
+                raise SchemaValidationError(
+                    "task.prior_reference_hashes is required with prior artifact "
+                    "bindings."
+                )
+            for binding in self.prior_artifact_bindings:
+                if self.prior_reference_hashes[binding.logical_reference] != binding.sha256:
+                    raise SchemaValidationError(
+                        "A prior artifact binding hash does not match "
+                        "task.prior_reference_hashes."
+                    )
+        if (self.resolved_prior_artifacts is None) != (self.context_hash is None):
+            raise SchemaValidationError(
+                "task.resolved_prior_artifacts and task.context_hash must be "
+                "provided together."
+            )
+        if self.resolved_prior_artifacts is not None:
+            if not isinstance(self.resolved_prior_artifacts, dict):
+                raise SchemaValidationError(
+                    "task.resolved_prior_artifacts must be an object."
+                )
+            if set(self.resolved_prior_artifacts) != set(self.prior_references):
+                raise SchemaValidationError(
+                    "task.resolved_prior_artifacts must cover exactly "
+                    "task.prior_references."
+                )
+            if self.prior_reference_hashes is None:
+                raise SchemaValidationError(
+                    "task.prior_reference_hashes is required with resolved prior "
+                    "artifacts."
+                )
+            for reference, content in self.resolved_prior_artifacts.items():
+                _require_string(
+                    content, f"task.resolved_prior_artifacts.{reference}"
+                )
+                if task_context_sha256(content) != self.prior_reference_hashes[reference]:
+                    raise SchemaValidationError(
+                        f"Resolved prior reference '{reference}' does not match its hash."
+                    )
+            _require_sha256(self.context_hash, "task.context_hash")
         if self.semantic is not TaskSemantic.PRODUCE_NEW and not self.prior_references:
             raise SchemaValidationError(
                 "task.prior_references is required for semantic "
@@ -386,9 +704,212 @@ class TaskContract:
             values["semantic"] = _parse_enum(
                 values["semantic"], TaskSemantic, "task.semantic"
             )
+            if values.get("prior_artifact_bindings") is not None:
+                values["prior_artifact_bindings"] = [
+                    ResolvedArtifactBinding.from_dict(item)
+                    for item in values["prior_artifact_bindings"]
+                ]
             return cls(**values)
         except (KeyError, TypeError) as exc:
             raise _construct_error("TaskContract", exc) from exc
+
+
+def task_context_sha256(rendered_context: str) -> str:
+    """Hash the exact UTF-8 task context supplied to every task-facing agent.
+
+    Args:
+        rendered_context: Fully resolved authoritative task-context text.
+
+    Returns:
+        Lowercase SHA-256 digest of the exact encoded text.
+
+    Why:
+        The hash makes task prompting drift observable without relying only on a
+        human-maintained template version.
+    """
+    _require_string(rendered_context, "rendered_context")
+    return hashlib.sha256(rendered_context.encode("utf-8")).hexdigest()
+
+
+def render_task_context(
+    identity: ExperimentalIdentity,
+    task: TaskContract,
+    resolved_prior_artifacts: Mapping[str, str] | None = None,
+) -> str:
+    """Render one authoritative task contract and exact declared prior artifacts.
+
+    Args:
+        identity: Experimental identities and optional sequence position for the run.
+        task: Exact objective, semantic, artifact role, and declared references.
+        resolved_prior_artifacts: Exact text keyed by every declared prior reference.
+
+    Returns:
+        Deterministic task-context text shared by all task-facing agents.
+
+    Why:
+        One renderer prevents condition-specific semantic wording. Exact-key
+        validation also stops missing or undeclared prior content before any model
+        provider is constructed.
+    """
+    if not isinstance(identity, ExperimentalIdentity):
+        raise SchemaValidationError("identity must be an ExperimentalIdentity.")
+    if not isinstance(task, TaskContract):
+        raise SchemaValidationError("task must be a TaskContract.")
+    source = (
+        task.resolved_prior_artifacts
+        if resolved_prior_artifacts is None
+        and task.resolved_prior_artifacts is not None
+        else resolved_prior_artifacts
+    )
+    resolved = (
+        {}
+        if source is None
+        else dict(_require_mapping(source, "resolved_prior_artifacts"))
+    )
+    declared = set(task.prior_references)
+    missing = declared - set(resolved)
+    if missing:
+        references = ", ".join(sorted(missing))
+        raise SchemaValidationError(
+            f"Task has unresolved prior reference(s): {references}."
+        )
+    extra = set(resolved) - declared
+    if extra:
+        references = ", ".join(sorted(extra))
+        raise SchemaValidationError(
+            f"Task received undeclared prior reference(s): {references}."
+        )
+
+    sequence = (
+        f"{identity.sequence_id} at position {identity.sequence_position}"
+        if identity.sequence_id is not None
+        else "not declared"
+    )
+    definition = identity.task_definition_id
+    if identity.task_definition_version is not None:
+        definition = f"{definition} version {identity.task_definition_version}"
+    lines = [
+        "TASK CONTRACT (AUTHORITATIVE)",
+        f"TASK INSTANCE ID: {identity.task_instance_id}",
+        f"TASK DEFINITION: {definition}",
+        f"SEQUENCE: {sequence}",
+        "OBJECTIVE:",
+        task.prompt,
+    ]
+    if task.inputs is not None:
+        lines.extend(
+            [
+                "STRUCTURED INPUTS (AUTHORITATIVE JSON):",
+                json.dumps(
+                    task.inputs,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ),
+            ]
+        )
+    lines.extend(
+        [
+            f"SEMANTIC: {task.semantic.value}",
+            "SEMANTIC REQUIREMENT:",
+            TASK_SEMANTIC_REQUIREMENTS[task.semantic],
+            f"PRIMARY ARTIFACT ROLE: {task.primary_artifact_role or 'not declared'}",
+            f"ARTIFACT MEDIA TYPE: {task.artifact_media_type or 'not declared'}",
+            (
+                "ARTIFACT SERIALIZATION VERSION: "
+                f"{task.artifact_serialization_version or 'not declared'}"
+            ),
+            "PRIOR ARTIFACTS:",
+        ]
+    )
+    if not task.prior_references:
+        lines.append("none")
+    for reference in task.prior_references:
+        content = resolved[reference]
+        _require_string(content, f"resolved_prior_artifacts.{reference}")
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if task.prior_reference_hashes is not None:
+            expected = task.prior_reference_hashes[reference]
+            if digest != expected:
+                raise SchemaValidationError(
+                    f"Resolved prior reference '{reference}' does not match its hash."
+                )
+        binding = next(
+            (
+                item
+                for item in task.prior_artifact_bindings or []
+                if item.logical_reference == reference
+            ),
+            None,
+        )
+        lines.append(f"REFERENCE: {reference}")
+        if binding is not None:
+            lines.extend(
+                [
+                    (
+                        "SOURCE ARTIFACT: "
+                        f"artifact://{binding.source_run_id}/{binding.source_artifact_id}"
+                    ),
+                    f"SOURCE TASK INSTANCE: {binding.source_task_instance_id}",
+                    f"SOURCE ROLE: {binding.artifact_role.value}",
+                ]
+            )
+        lines.extend(
+            [
+                f"SHA256: {digest}",
+                "CONTENT BEGIN",
+                content,
+                "CONTENT END",
+            ]
+        )
+        if task.semantic is TaskSemantic.REUSE_IF_VALID and binding is not None:
+            lines.extend(
+                [
+                    "VERIFIED REUSE REQUEST:",
+                    "If this source remains valid, make your entire message exactly:",
+                    (
+                        f"[REUSE_ARTIFACT reference={reference} "
+                        f"artifact={binding.source_artifact_id} "
+                        f"sha256={binding.sha256}]"
+                    ),
+                    (
+                        "If it is not valid, submit a corrected artifact through the "
+                        "artifact submission envelope."
+                    ),
+                ]
+            )
+    artifact_instruction = (
+        "When an artifact is required, make the entire message exactly the "
+        "[ARTIFACT_SUBMISSION] line, the artifact content, and the "
+        "[/ARTIFACT_SUBMISSION] line. Do not put prose, Markdown fences, or labels "
+        "before or after the envelope. The only permitted text after the closing "
+        "line is an optional [COMPLETE] marker."
+        if task.inputs is not None
+        else (
+            "When an artifact is required, submit it only between a line "
+            "containing [ARTIFACT_SUBMISSION] and a line containing "
+            "[/ARTIFACT_SUBMISSION]."
+        )
+    )
+    lines.extend(
+        [
+            "ARTIFACT SUBMISSION:",
+            artifact_instruction,
+            (
+                "For application/json, the enclosed value must be one JSON object. "
+                "The runtime stores canonical UTF-8 JSON with sorted keys and one "
+                "trailing newline."
+            ),
+            (
+                "An optional [COMPLETE] marker may follow the closing artifact line."
+            ),
+            "PRECEDENCE:",
+            "This task contract supersedes any conflicting memory claim about "
+            "the objective, semantic, prior completion, or permission to reuse work.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 @dataclass
@@ -439,6 +960,7 @@ class ExecutionConfig:
     per_agent_token_cap: int
     max_rounds: int
     max_cost_usd: float | None
+    budget_plan: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         """Validate reproducibility fields and reject ambiguous controls."""
@@ -472,6 +994,10 @@ class ExecutionConfig:
         )
         _require_int(self.max_rounds, "execution.max_rounds", minimum=1)
         _require_optional_number(self.max_cost_usd, "execution.max_cost_usd")
+        if self.budget_plan is not None:
+            if not isinstance(self.budget_plan, dict):
+                raise SchemaValidationError("execution.budget_plan must be an object.")
+            _validate_json_value(self.budget_plan, "execution.budget_plan")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ExecutionConfig":
@@ -779,6 +1305,7 @@ class RunManifest(JsonRecord):
     pricing: PricingSnapshot
     code_state: CodeState
     lifecycle: LifecycleSummary
+    run_plan_hash: str | None = None
     schema_name: str = EXPERIMENT_SCHEMA_NAME
     schema_version: str = EXPERIMENT_SCHEMA_VERSION
 
@@ -790,10 +1317,9 @@ class RunManifest(JsonRecord):
             raise SchemaValidationError(
                 f"schema_name must be '{EXPERIMENT_SCHEMA_NAME}'."
             )
-        if self.schema_version != EXPERIMENT_SCHEMA_VERSION:
-            raise SchemaValidationError(
-                f"schema_version must be '{EXPERIMENT_SCHEMA_VERSION}'."
-            )
+        _require_supported_schema_version(self.schema_version, "schema_version")
+        if self.run_plan_hash is not None:
+            _require_sha256(self.run_plan_hash, "run_plan_hash")
         nested = {
             "identity": (self.identity, ExperimentalIdentity),
             "task": (self.task, TaskContract),
@@ -807,6 +1333,66 @@ class RunManifest(JsonRecord):
             if not isinstance(value, expected_type):
                 raise SchemaValidationError(
                     f"{field_path} must be a {expected_type.__name__} record."
+                )
+        if self.schema_version not in {
+            "1.2.0",
+            "1.3.0",
+            "1.4.0",
+            "1.5.0",
+            "1.6.0",
+        } and (
+            self.task.expected_artifact_roles
+            or self.task.artifact_media_type is not None
+            or self.task.artifact_serialization_version is not None
+        ):
+            raise SchemaValidationError(
+                "Artifact capture task fields require schema version 1.2.0 or later."
+            )
+        if (
+            self.schema_version not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+            and self.execution.budget_plan is not None
+        ):
+            raise SchemaValidationError(
+                "Purpose-aware budget plans require schema version 1.3.0."
+            )
+        if (
+            self.task.prior_artifact_bindings is not None
+            and self.schema_version not in {"1.5.0", "1.6.0"}
+        ):
+            raise SchemaValidationError(
+                "Resolved prior artifact bindings require schema version 1.5.0 "
+                "or later."
+            )
+        if (
+            self.schema_version in {"1.5.0", "1.6.0"}
+            and self.run_plan_hash is not None
+            and self.task.prior_artifact_bindings is None
+        ):
+            raise SchemaValidationError(
+                "A planned 1.5.0 or later run requires explicit prior artifact "
+                "bindings."
+            )
+        if self.task.inputs is not None and self.schema_version != "1.6.0":
+            raise SchemaValidationError(
+                "Structured task inputs require schema version 1.6.0."
+            )
+        if (
+            self.schema_version == "1.6.0"
+            and self.run_plan_hash is not None
+            and self.task.inputs is None
+        ):
+            raise SchemaValidationError(
+                "A planned 1.6.0 run requires explicit structured task inputs."
+            )
+        if self.task.context_hash is not None:
+            rendered_context = render_task_context(
+                self.identity,
+                self.task,
+                self.task.resolved_prior_artifacts,
+            )
+            if task_context_sha256(rendered_context) != self.task.context_hash:
+                raise SchemaValidationError(
+                    "task.context_hash does not match the structured task context."
                 )
         started = _parse_utc_timestamp(
             self.lifecycle.started_at, "lifecycle.started_at"
@@ -857,9 +1443,32 @@ class EventRecord(JsonRecord):
         if not isinstance(self.payload, dict):
             raise SchemaValidationError("event.payload must be an object.")
         _validate_json_value(self.payload, "event.payload")
-        if self.schema_version != EXPERIMENT_SCHEMA_VERSION:
+        _require_supported_schema_version(
+            self.schema_version, "event.schema_version"
+        )
+        if (
+            self.event_type
+            in {EventType.ARTIFACT_CAPTURED, EventType.ARTIFACT_CAPTURE_FAILED}
+            and self.schema_version
+            not in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+        ):
             raise SchemaValidationError(
-                f"event.schema_version must be '{EXPERIMENT_SCHEMA_VERSION}'."
+                "Artifact events require event schema version 1.2.0 or later."
+            )
+        if (
+            self.event_type
+            in {
+                EventType.ARTIFACT_CANDIDATE_SELECTED,
+                EventType.CANDIDATE_APPROVAL_RECORDED,
+                EventType.CANDIDATE_APPROVAL_WITHDRAWN,
+                EventType.CANDIDATE_APPROVALS_INVALIDATED,
+                EventType.BUDGET_GATE_REJECTED,
+            }
+            and self.schema_version
+            not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+        ):
+            raise SchemaValidationError(
+                "Candidate and budget events require event schema version 1.3.0."
             )
 
     @classmethod
@@ -873,6 +1482,425 @@ class EventRecord(JsonRecord):
             return cls(**values)
         except (KeyError, TypeError) as exc:
             raise _construct_error("EventRecord", exc) from exc
+
+
+@dataclass
+class ArtifactLineage:
+    """Identify one declared source and the current artifact's relation to it."""
+
+    relation: ArtifactLineageRelation
+    source_run_id: str
+    source_artifact_id: str
+    source_sha256: str
+
+    def __post_init__(self) -> None:
+        """Require durable source identities and exact source content identity."""
+        _require_enum(
+            self.relation,
+            ArtifactLineageRelation,
+            "artifact.lineage[].relation",
+        )
+        _require_uuid(self.source_run_id, "artifact.lineage[].source_run_id")
+        _require_uuid(
+            self.source_artifact_id, "artifact.lineage[].source_artifact_id"
+        )
+        _require_sha256(self.source_sha256, "artifact.lineage[].source_sha256")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ArtifactLineage":
+        """Rebuild one lineage edge from its JSON fields."""
+        values = dict(_require_mapping(data, "artifact.lineage[]"))
+        try:
+            values["relation"] = _parse_enum(
+                values["relation"],
+                ArtifactLineageRelation,
+                "artifact.lineage[].relation",
+            )
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("ArtifactLineage", exc) from exc
+
+
+@dataclass
+class ArtifactRecord(JsonRecord):
+    """Describe one validated artifact file captured inside a run bundle."""
+
+    artifact_id: str
+    role: ArtifactRole
+    run_id: str
+    task_instance_id: str
+    relative_path: str
+    media_type: str
+    serialization_version: str
+    byte_length: int
+    sha256: str
+    captured_at: str
+    producing_event_indices: list[int]
+    producing_model_operation_id: str | None
+    validation_status: ArtifactValidationStatus
+    disposition: ArtifactDisposition
+    lineage: list[ArtifactLineage]
+    schema_version: str = EXPERIMENT_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        """Validate artifact identity, local storage metadata, and lineage shape."""
+        _require_uuid(self.artifact_id, "artifact.artifact_id")
+        _require_enum(self.role, ArtifactRole, "artifact.role")
+        _require_uuid(self.run_id, "artifact.run_id")
+        _require_string(self.task_instance_id, "artifact.task_instance_id")
+        _require_string(self.relative_path, "artifact.relative_path")
+        relative = PurePosixPath(self.relative_path)
+        if (
+            relative.is_absolute()
+            or len(relative.parts) != 2
+            or relative.parts[0] != "artifacts"
+            or relative.name in {".", ".."}
+            or not relative.suffix
+            or relative.stem != self.artifact_id
+        ):
+            raise SchemaValidationError(
+                "artifact.relative_path must be artifacts/<artifact-id>.<extension>."
+            )
+        _require_string(self.media_type, "artifact.media_type")
+        _require_string(
+            self.serialization_version, "artifact.serialization_version"
+        )
+        _require_int(self.byte_length, "artifact.byte_length", minimum=0)
+        _require_sha256(self.sha256, "artifact.sha256")
+        _parse_utc_timestamp(self.captured_at, "artifact.captured_at")
+        if not isinstance(self.producing_event_indices, list):
+            raise SchemaValidationError(
+                "artifact.producing_event_indices must be a list."
+            )
+        for index, event_index in enumerate(self.producing_event_indices):
+            _require_int(
+                event_index,
+                f"artifact.producing_event_indices[{index}]",
+                minimum=1,
+            )
+        if len(self.producing_event_indices) != len(
+            set(self.producing_event_indices)
+        ):
+            raise SchemaValidationError(
+                "artifact.producing_event_indices must not contain duplicates."
+            )
+        _require_optional_string(
+            self.producing_model_operation_id,
+            "artifact.producing_model_operation_id",
+        )
+        _require_enum(
+            self.validation_status,
+            ArtifactValidationStatus,
+            "artifact.validation_status",
+        )
+        _require_enum(
+            self.disposition, ArtifactDisposition, "artifact.disposition"
+        )
+        if self.disposition in {
+            ArtifactDisposition.MISSING,
+            ArtifactDisposition.NOT_APPLICABLE,
+        }:
+            raise SchemaValidationError(
+                "A captured artifact cannot have an absent disposition."
+            )
+        if not isinstance(self.lineage, list) or not all(
+            isinstance(item, ArtifactLineage) for item in self.lineage
+        ):
+            raise SchemaValidationError(
+                "artifact.lineage must contain ArtifactLineage records."
+            )
+        source_keys = [
+            (item.source_run_id, item.source_artifact_id) for item in self.lineage
+        ]
+        if len(source_keys) != len(set(source_keys)):
+            raise SchemaValidationError(
+                "artifact.lineage must not repeat a source artifact."
+            )
+        expected_relation = {
+            ArtifactDisposition.REVISED: ArtifactLineageRelation.REVISES,
+            ArtifactDisposition.REUSED: ArtifactLineageRelation.REUSES,
+            ArtifactDisposition.RECONSTRUCTED: (
+                ArtifactLineageRelation.RECONSTRUCTS
+            ),
+            ArtifactDisposition.REFERENCED: ArtifactLineageRelation.REFERENCES,
+        }.get(self.disposition)
+        relations = {item.relation for item in self.lineage}
+        if expected_relation is not None and expected_relation not in relations:
+            raise SchemaValidationError(
+                f"Artifact disposition '{self.disposition.value}' requires "
+                f"'{expected_relation.value}' lineage."
+            )
+        if self.disposition is ArtifactDisposition.PRODUCED and relations & {
+            ArtifactLineageRelation.REVISES,
+            ArtifactLineageRelation.REUSES,
+            ArtifactLineageRelation.RECONSTRUCTS,
+        }:
+            raise SchemaValidationError(
+                "A produced artifact cannot carry revision, reuse, or "
+                "reconstruction lineage."
+            )
+        _require_supported_schema_version(
+            self.schema_version, "artifact.schema_version"
+        )
+        if self.schema_version not in {
+            "1.2.0",
+            "1.3.0",
+            "1.4.0",
+            "1.5.0",
+            "1.6.0",
+        }:
+            raise SchemaValidationError(
+                "Captured artifact records require schema version 1.2.0 or later."
+            )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ArtifactRecord":
+        """Rebuild a captured artifact and its controlled provenance values."""
+        values = dict(_require_mapping(data, "artifact"))
+        try:
+            values["role"] = _parse_enum(
+                values["role"], ArtifactRole, "artifact.role"
+            )
+            values["validation_status"] = _parse_enum(
+                values["validation_status"],
+                ArtifactValidationStatus,
+                "artifact.validation_status",
+            )
+            values["disposition"] = _parse_enum(
+                values["disposition"],
+                ArtifactDisposition,
+                "artifact.disposition",
+            )
+            values["lineage"] = [
+                ArtifactLineage.from_dict(item)
+                for item in values.get("lineage", [])
+            ]
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("ArtifactRecord", exc) from exc
+
+
+@dataclass
+class EvaluationUsage:
+    """Record provider resources used only by post-run evaluation."""
+
+    provider_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Require finite nonnegative evaluation accounting fields."""
+        _require_int(self.provider_calls, "evaluation_usage.provider_calls", minimum=0)
+        _require_int(self.input_tokens, "evaluation_usage.input_tokens", minimum=0)
+        _require_int(self.output_tokens, "evaluation_usage.output_tokens", minimum=0)
+        _require_number(
+            self.estimated_cost_usd,
+            "evaluation_usage.estimated_cost_usd",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "EvaluationUsage":
+        """Rebuild separately accounted evaluation usage."""
+        try:
+            return cls(**dict(_require_mapping(data, "evaluation_usage")))
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("EvaluationUsage", exc) from exc
+
+
+@dataclass
+class CriterionResult:
+    """Record one criterion judgment and its observable evidence."""
+
+    criterion_id: str
+    critical: bool
+    status: CriterionStatus
+    evidence_references: list[str] | None = None
+    evidence_issues: list[str] | None = None
+    score: float | None = None
+    metric_values: dict[str, JsonValue] | None = None
+    notes: str | None = None
+
+    def __post_init__(self) -> None:
+        """Keep determinate judgments and evidence gaps explicit."""
+        _require_string(self.criterion_id, "criterion_result.criterion_id")
+        if not isinstance(self.critical, bool):
+            raise SchemaValidationError("criterion_result.critical must be a boolean.")
+        _require_enum(self.status, CriterionStatus, "criterion_result.status")
+        if self.evidence_references is None:
+            self.evidence_references = []
+        if self.evidence_issues is None:
+            self.evidence_issues = []
+        if self.metric_values is None:
+            self.metric_values = {}
+        _require_string_list(
+            self.evidence_references,
+            "criterion_result.evidence_references",
+        )
+        _require_string_list(
+            self.evidence_issues,
+            "criterion_result.evidence_issues",
+        )
+        _require_optional_number(self.score, "criterion_result.score")
+        if not isinstance(self.metric_values, dict):
+            raise SchemaValidationError("criterion_result.metric_values must be an object.")
+        _validate_json_value(self.metric_values, "criterion_result.metric_values")
+        _require_optional_string(self.notes, "criterion_result.notes")
+
+        determinate = {CriterionStatus.PASSED, CriterionStatus.FAILED}
+        if self.status in determinate and not self.evidence_references:
+            raise SchemaValidationError(
+                "A passed or failed criterion requires an evidence reference."
+            )
+        if self.status not in determinate and not self.evidence_issues:
+            raise SchemaValidationError(
+                "A missing or invalid criterion requires an evidence issue."
+            )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CriterionResult":
+        """Rebuild one criterion result from durable JSON."""
+        values = dict(_require_mapping(data, "criterion_result"))
+        try:
+            values["status"] = _parse_enum(
+                values["status"], CriterionStatus, "criterion_result.status"
+            )
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("CriterionResult", exc) from exc
+
+
+@dataclass
+class RubricCriterion:
+    """Define one human-scored criterion with observable anchors."""
+
+    criterion_id: str
+    purpose: str
+    min_score: float
+    max_score: float
+    passing_score: float
+    observable_evidence: list[str]
+    anchors: dict[str, str]
+    critical: bool
+    weight: float
+    missing_evidence_behavior: MissingEvidenceBehavior
+
+    def __post_init__(self) -> None:
+        """Validate score bounds, anchors, evidence guidance, and policy."""
+        _require_string(self.criterion_id, "rubric.criteria[].criterion_id")
+        _require_string(self.purpose, "rubric.criteria[].purpose")
+        for name, value in {
+            "min_score": self.min_score,
+            "max_score": self.max_score,
+            "passing_score": self.passing_score,
+            "weight": self.weight,
+        }.items():
+            _require_number(value, f"rubric.criteria[].{name}")
+        if self.max_score <= self.min_score:
+            raise SchemaValidationError(
+                "rubric criterion max_score must be greater than min_score."
+            )
+        if not self.min_score <= self.passing_score <= self.max_score:
+            raise SchemaValidationError(
+                "rubric criterion passing_score must fall inside its score range."
+            )
+        if self.weight <= 0:
+            raise SchemaValidationError("rubric criterion weight must be positive.")
+        _require_string_list(
+            self.observable_evidence,
+            "rubric.criteria[].observable_evidence",
+        )
+        if not self.observable_evidence:
+            raise SchemaValidationError(
+                "rubric criterion observable_evidence must not be empty."
+            )
+        if not isinstance(self.anchors, dict) or not self.anchors:
+            raise SchemaValidationError("rubric criterion anchors must be an object.")
+        for score, description in self.anchors.items():
+            _require_string(score, "rubric.criteria[].anchors key")
+            _require_string(description, f"rubric.criteria[].anchors.{score}")
+            try:
+                numeric_score = float(score)
+            except ValueError as exc:
+                raise SchemaValidationError(
+                    "rubric criterion anchor keys must be numeric scores."
+                ) from exc
+            if not self.min_score <= numeric_score <= self.max_score:
+                raise SchemaValidationError(
+                    "rubric criterion anchor score falls outside its score range."
+                )
+        if not isinstance(self.critical, bool):
+            raise SchemaValidationError("rubric criterion critical must be a boolean.")
+        _require_enum(
+            self.missing_evidence_behavior,
+            MissingEvidenceBehavior,
+            "rubric.criteria[].missing_evidence_behavior",
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "RubricCriterion":
+        """Rebuild one rubric criterion and its missing-evidence policy."""
+        values = dict(_require_mapping(data, "rubric.criteria[]"))
+        try:
+            values["missing_evidence_behavior"] = _parse_enum(
+                values["missing_evidence_behavior"],
+                MissingEvidenceBehavior,
+                "rubric.criteria[].missing_evidence_behavior",
+            )
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("RubricCriterion", exc) from exc
+
+
+@dataclass
+class RubricDefinition(JsonRecord):
+    """Store a versioned human-scoring contract separately from scores."""
+
+    rubric_id: str
+    version: str
+    criteria: list[RubricCriterion]
+    overall_passing_score: float | None = None
+    schema_version: str = EXPERIMENT_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        """Require unique criteria and a feasible optional aggregate threshold."""
+        _require_string(self.rubric_id, "rubric.rubric_id")
+        _require_string(self.version, "rubric.version")
+        if not isinstance(self.criteria, list) or not self.criteria or not all(
+            isinstance(item, RubricCriterion) for item in self.criteria
+        ):
+            raise SchemaValidationError(
+                "rubric.criteria must contain RubricCriterion records."
+            )
+        criterion_ids = [item.criterion_id for item in self.criteria]
+        if len(criterion_ids) != len(set(criterion_ids)):
+            raise SchemaValidationError("rubric.criteria must have unique IDs.")
+        _require_optional_number(
+            self.overall_passing_score,
+            "rubric.overall_passing_score",
+        )
+        if self.overall_passing_score is not None:
+            minimum = sum(item.min_score * item.weight for item in self.criteria)
+            maximum = sum(item.max_score * item.weight for item in self.criteria)
+            if not minimum <= self.overall_passing_score <= maximum:
+                raise SchemaValidationError(
+                    "rubric.overall_passing_score falls outside the weighted range."
+                )
+        _require_supported_schema_version(self.schema_version, "rubric.schema_version")
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0"}:
+            raise SchemaValidationError("Rubric records require schema version 1.4.0 or later.")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "RubricDefinition":
+        """Rebuild a complete versioned rubric definition."""
+        values = dict(_require_mapping(data, "rubric"))
+        try:
+            values["criteria"] = [
+                RubricCriterion.from_dict(item) for item in values["criteria"]
+            ]
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("RubricDefinition", exc) from exc
 
 
 @dataclass
@@ -896,6 +1924,184 @@ class EvaluatorIdentity:
             return cls(**dict(_require_mapping(data, "outcome.evaluator")))
         except (KeyError, TypeError) as exc:
             raise _construct_error("EvaluatorIdentity", exc) from exc
+
+
+@dataclass
+class GraderResult(JsonRecord):
+    """Store one immutable versioned grader result before aggregation."""
+
+    result_id: str
+    run_id: str
+    task_definition_id: str
+    task_definition_version: str
+    task_instance_id: str
+    oracle_version: str
+    oracle_source_fixture_hash: str
+    evaluator: EvaluatorIdentity
+    grader_type: GraderType
+    evaluated_at: str
+    status: GraderStatus
+    artifact_ids: list[str]
+    criteria: list[CriterionResult]
+    metrics: dict[str, JsonValue]
+    evidence_event_indices: list[int]
+    missing_evidence: list[str]
+    invalid_evidence: list[str]
+    latency_ms: float
+    usage: EvaluationUsage
+    condition_blinding: ConditionBlindingStatus
+    grader_notes: str | None = None
+    schema_version: str = EXPERIMENT_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        """Validate identity, evidence completeness, and summary consistency."""
+        _require_uuid(self.result_id, "grader_result.result_id")
+        _require_uuid(self.run_id, "grader_result.run_id")
+        for name, value in {
+            "task_definition_id": self.task_definition_id,
+            "task_definition_version": self.task_definition_version,
+            "task_instance_id": self.task_instance_id,
+            "oracle_version": self.oracle_version,
+        }.items():
+            _require_string(value, f"grader_result.{name}")
+        _require_sha256(
+            self.oracle_source_fixture_hash,
+            "grader_result.oracle_source_fixture_hash",
+        )
+        if not isinstance(self.evaluator, EvaluatorIdentity):
+            raise SchemaValidationError(
+                "grader_result.evaluator must be an EvaluatorIdentity record."
+            )
+        _require_enum(self.grader_type, GraderType, "grader_result.grader_type")
+        _parse_utc_timestamp(self.evaluated_at, "grader_result.evaluated_at")
+        _require_enum(self.status, GraderStatus, "grader_result.status")
+        _require_string_list(self.artifact_ids, "grader_result.artifact_ids")
+        for artifact_id in self.artifact_ids:
+            _require_uuid(artifact_id, "grader_result.artifact_ids[]")
+        if not isinstance(self.criteria, list) or not self.criteria or not all(
+            isinstance(item, CriterionResult) for item in self.criteria
+        ):
+            raise SchemaValidationError(
+                "grader_result.criteria must contain CriterionResult records."
+            )
+        criterion_ids = [item.criterion_id for item in self.criteria]
+        if len(criterion_ids) != len(set(criterion_ids)):
+            raise SchemaValidationError(
+                "grader_result.criteria must have unique criterion IDs."
+            )
+        if not isinstance(self.metrics, dict):
+            raise SchemaValidationError("grader_result.metrics must be an object.")
+        _validate_json_value(self.metrics, "grader_result.metrics")
+        if not isinstance(self.evidence_event_indices, list):
+            raise SchemaValidationError(
+                "grader_result.evidence_event_indices must be a list."
+            )
+        for index, event_index in enumerate(self.evidence_event_indices):
+            _require_int(
+                event_index,
+                f"grader_result.evidence_event_indices[{index}]",
+                minimum=1,
+            )
+        if len(self.evidence_event_indices) != len(set(self.evidence_event_indices)):
+            raise SchemaValidationError(
+                "grader_result.evidence_event_indices must not contain duplicates."
+            )
+        _require_string_list(self.missing_evidence, "grader_result.missing_evidence")
+        _require_string_list(self.invalid_evidence, "grader_result.invalid_evidence")
+        _require_number(self.latency_ms, "grader_result.latency_ms")
+        if not isinstance(self.usage, EvaluationUsage):
+            raise SchemaValidationError(
+                "grader_result.usage must be an EvaluationUsage record."
+            )
+        _require_enum(
+            self.condition_blinding,
+            ConditionBlindingStatus,
+            "grader_result.condition_blinding",
+        )
+        _require_optional_string(self.grader_notes, "grader_result.grader_notes")
+        _require_supported_schema_version(
+            self.schema_version, "grader_result.schema_version"
+        )
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0"}:
+            raise SchemaValidationError(
+                "Grader result records require schema version 1.4.0 or later."
+            )
+
+        statuses = {item.status for item in self.criteria}
+        if CriterionStatus.FAILED in statuses:
+            expected = GraderStatus.FAILED
+        elif (
+            statuses
+            & {CriterionStatus.MISSING_EVIDENCE, CriterionStatus.INVALID_EVIDENCE}
+            or self.missing_evidence
+            or self.invalid_evidence
+        ):
+            expected = GraderStatus.INDETERMINATE
+        else:
+            expected = GraderStatus.PASSED
+        if self.status is not expected:
+            raise SchemaValidationError(
+                "grader_result.status does not match its criterion evidence."
+            )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "GraderResult":
+        """Rebuild one complete grader result and all nested records."""
+        values = dict(_require_mapping(data, "grader_result"))
+        try:
+            values["evaluator"] = EvaluatorIdentity.from_dict(values["evaluator"])
+            values["grader_type"] = _parse_enum(
+                values["grader_type"], GraderType, "grader_result.grader_type"
+            )
+            values["status"] = _parse_enum(
+                values["status"], GraderStatus, "grader_result.status"
+            )
+            values["criteria"] = [
+                CriterionResult.from_dict(item) for item in values["criteria"]
+            ]
+            values["usage"] = EvaluationUsage.from_dict(values["usage"])
+            values["condition_blinding"] = _parse_enum(
+                values["condition_blinding"],
+                ConditionBlindingStatus,
+                "grader_result.condition_blinding",
+            )
+            return cls(**values)
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("GraderResult", exc) from exc
+
+
+@dataclass
+class GraderResultReference:
+    """Link an aggregate outcome to exact immutable grader-result bytes."""
+
+    result_id: str
+    reference: str
+    sha256: str
+
+    def __post_init__(self) -> None:
+        """Require a bundle-local result path and content digest."""
+        _require_uuid(self.result_id, "outcome.grader_results[].result_id")
+        _require_string(self.reference, "outcome.grader_results[].reference")
+        relative = PurePosixPath(self.reference)
+        if (
+            relative.is_absolute()
+            or len(relative.parts) != 3
+            or relative.parts[:2] != ("evaluation", "grader-results")
+            or relative.name != f"{self.result_id}.json"
+        ):
+            raise SchemaValidationError(
+                "outcome grader result references must be "
+                "evaluation/grader-results/<result-id>.json."
+            )
+        _require_sha256(self.sha256, "outcome.grader_results[].sha256")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "GraderResultReference":
+        """Rebuild an immutable grader-result reference."""
+        try:
+            return cls(**dict(_require_mapping(data, "outcome.grader_result")))
+        except (KeyError, TypeError) as exc:
+            raise _construct_error("GraderResultReference", exc) from exc
 
 
 @dataclass
@@ -953,6 +2159,8 @@ class OutcomeRecord(JsonRecord):
     metrics: dict[str, JsonValue] | None = None
     failure_categories: list[str] | None = None
     evidence_event_indices: list[int] | None = None
+    grader_results: list[GraderResultReference] | None = None
+    evaluation_usage: EvaluationUsage | None = None
     evaluator_notes: str | None = None
     schema_version: str = EXPERIMENT_SCHEMA_VERSION
 
@@ -979,6 +2187,8 @@ class OutcomeRecord(JsonRecord):
             self.failure_categories = []
         if self.evidence_event_indices is None:
             self.evidence_event_indices = []
+        if self.grader_results is None:
+            self.grader_results = []
         if not isinstance(self.artifacts, list) or not all(
             isinstance(item, ArtifactReference) for item in self.artifacts
         ):
@@ -1005,11 +2215,27 @@ class OutcomeRecord(JsonRecord):
             raise SchemaValidationError(
                 "outcome.evidence_event_indices must not contain duplicates."
             )
-        _require_optional_string(self.evaluator_notes, "outcome.evaluator_notes")
-        if self.schema_version != EXPERIMENT_SCHEMA_VERSION:
+        if not isinstance(self.grader_results, list) or not all(
+            isinstance(item, GraderResultReference) for item in self.grader_results
+        ):
             raise SchemaValidationError(
-                f"outcome.schema_version must be '{EXPERIMENT_SCHEMA_VERSION}'."
+                "outcome.grader_results must contain GraderResultReference records."
             )
+        result_ids = [item.result_id for item in self.grader_results]
+        if len(result_ids) != len(set(result_ids)):
+            raise SchemaValidationError(
+                "outcome.grader_results must not repeat a grader result."
+            )
+        if self.evaluation_usage is not None and not isinstance(
+            self.evaluation_usage, EvaluationUsage
+        ):
+            raise SchemaValidationError(
+                "outcome.evaluation_usage must be an EvaluationUsage record."
+            )
+        _require_optional_string(self.evaluator_notes, "outcome.evaluator_notes")
+        _require_supported_schema_version(
+            self.schema_version, "outcome.schema_version"
+        )
 
         absent = {ArtifactDisposition.MISSING, ArtifactDisposition.NOT_APPLICABLE}
         if self.artifact_disposition in absent and self.artifacts:
@@ -1021,6 +2247,18 @@ class OutcomeRecord(JsonRecord):
             raise SchemaValidationError(
                 f"Artifact disposition '{self.artifact_disposition.value}' requires at "
                 "least one artifact reference."
+            )
+        if self.grader_results and self.schema_version not in {
+            "1.4.0",
+            "1.5.0",
+            "1.6.0",
+        }:
+            raise SchemaValidationError(
+                "Grader-linked outcomes require schema version 1.4.0 or later."
+            )
+        if self.grader_results and self.evaluation_usage is None:
+            raise SchemaValidationError(
+                "A grader-linked outcome requires evaluation_usage."
             )
 
     @classmethod
@@ -1041,6 +2279,14 @@ class OutcomeRecord(JsonRecord):
                 ArtifactReference.from_dict(item)
                 for item in values.get("artifacts", [])
             ]
+            values["grader_results"] = [
+                GraderResultReference.from_dict(item)
+                for item in values.get("grader_results", [])
+            ]
+            if values.get("evaluation_usage") is not None:
+                values["evaluation_usage"] = EvaluationUsage.from_dict(
+                    values["evaluation_usage"]
+                )
             return cls(**values)
         except (KeyError, TypeError) as exc:
             raise _construct_error("OutcomeRecord", exc) from exc

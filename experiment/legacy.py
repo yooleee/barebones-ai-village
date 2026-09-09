@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from experiment.artifacts import artifact_records_from_events
 from experiment.schema import (
     ArtifactDisposition,
+    ArtifactRecord,
     EvaluationStatus,
     EventRecord,
     EventType,
@@ -65,6 +67,7 @@ class CompatibleRun:
     termination_reason: TerminationReason | None = None
     evaluation_status: EvaluationStatus | None = None
     artifact_disposition: ArtifactDisposition | None = None
+    artifacts: tuple[ArtifactRecord, ...] | None = None
 
 
 def _legacy_turn(raw: dict[str, Any]) -> CompatibleTurn:
@@ -243,6 +246,12 @@ def load_run_bundle(path: str | Path) -> CompatibleRun:
         evaluation_status=outcome.status if outcome is not None else None,
         artifact_disposition=(
             outcome.artifact_disposition if outcome is not None else None
+        ),
+        artifacts=(
+            artifact_records_from_events(events)
+            if manifest.schema_version
+            in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+            else None
         ),
     )
 

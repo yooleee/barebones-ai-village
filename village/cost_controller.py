@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
+from experiment.protocol import BudgetPlan
+from experiment.schema import BudgetPurpose, ModelOperationPurpose
 from village.config import Config, Pricing
 
 
@@ -65,6 +67,30 @@ class AgentUsage:
 
 
 @dataclass
+class PurposeUsage:
+    """Track provider usage for one declared lifecycle budget bucket."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+
+    @property
+    def total_tokens(self) -> int:
+        """Return billed input and output tokens in this bucket."""
+        return self.input_tokens + self.output_tokens
+
+
+@dataclass
+class ToolUsage:
+    """Track tool calls and full result bytes independently from provider use."""
+
+    calls: int = 0
+    result_bytes: int = 0
+    estimated_cost_usd: float = 0.0
+
+
+@dataclass
 class UsageReport:
     """
     End-of-session summary passed to Display for rendering the cost table.
@@ -87,6 +113,19 @@ class UsageReport:
     total_input_tokens: int
     total_output_tokens: int
     estimated_cost_usd: float
+    per_purpose: dict[BudgetPurpose, PurposeUsage] = field(default_factory=dict)
+    tool_usage: ToolUsage = field(default_factory=ToolUsage)
+    memory_state_growth_bytes: int = 0
+
+
+def budget_purpose_for_operation(purpose: ModelOperationPurpose) -> BudgetPurpose:
+    """Map one model operation to its independently enforced lifecycle bucket."""
+    if purpose in {
+        ModelOperationPurpose.CONVERSATION,
+        ModelOperationPurpose.TOOL_FOLLOWUP,
+    }:
+        return BudgetPurpose.INFERENCE
+    return BudgetPurpose.SHUTDOWN
 
 
 def _compute_cost(
@@ -144,9 +183,15 @@ class CostController:
         it doesn't intermix business logic with accounting.
     """
 
-    def __init__(self, config: Config, agent_names: list[str]) -> None:
+    def __init__(
+        self,
+        config: Config,
+        agent_names: list[str],
+        budget_plan: BudgetPlan | None = None,
+    ) -> None:
         self._cap = config.cost_controls.per_agent_token_cap
         self._pricing = config.pricing
+        self._budget_plan = budget_plan
         # Validate pricing before a session can make an unaccounted provider call.
         for name in agent_names:
             _compute_cost(name, 0, 0, self._pricing)
@@ -154,8 +199,59 @@ class CostController:
         self._usage: dict[str, AgentUsage] = {
             name: AgentUsage(name=name) for name in agent_names
         }
+        self._purpose_usage = {
+            purpose: PurposeUsage() for purpose in BudgetPurpose
+        }
+        self._tool_usage = ToolUsage()
+        self._memory_state_growth_bytes = 0
 
-    def budget_remaining(self, agent_name: str) -> bool:
+    @property
+    def formal_budget_enabled(self) -> bool:
+        """Return whether this run uses a resolved Phase 3 budget plan."""
+        return self._budget_plan is not None
+
+    @property
+    def protocol_repair_max_rounds(self) -> int | None:
+        """Return the formal repair allowance, if this run declares one."""
+        return (
+            self._budget_plan.protocol_repair_max_rounds
+            if self._budget_plan is not None
+            else None
+        )
+
+    def _purpose_limits(
+        self, purpose: BudgetPurpose
+    ) -> tuple[int, int, float | None]:
+        """Return call, token, and cost caps for one formal budget bucket."""
+        if self._budget_plan is None:
+            raise ValueError("Purpose limits require a formal budget plan.")
+        prefix = purpose.value
+        return (
+            getattr(self._budget_plan, f"{prefix}_max_calls"),
+            getattr(self._budget_plan, f"{prefix}_max_tokens"),
+            getattr(self._budget_plan, f"{prefix}_max_cost_usd"),
+        )
+
+    def purpose_remaining(self, purpose: BudgetPurpose) -> bool:
+        """Check a formal lifecycle bucket without consuming another bucket."""
+        if self._budget_plan is None:
+            return True
+        usage = self._purpose_usage[purpose]
+        max_calls, max_tokens, max_cost = self._purpose_limits(purpose)
+        return not (
+            usage.calls >= max_calls
+            or usage.total_tokens >= max_tokens
+            or (
+                max_cost is not None
+                and usage.estimated_cost_usd >= max_cost
+            )
+        )
+
+    def budget_remaining(
+        self,
+        agent_name: str,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+    ) -> bool:
         """
         Check whether an agent still has token budget left for this session.
 
@@ -179,6 +275,9 @@ class CostController:
         if usage.silenced:
             return False
 
+        if self._budget_plan is not None:
+            return self.purpose_remaining(budget_purpose_for_operation(purpose))
+
         # Check if current usage already exceeds cap; if so, silence the agent
         if usage.total_tokens >= self._cap:
             usage.silenced = True
@@ -187,7 +286,13 @@ class CostController:
 
         return True
 
-    def record(self, agent_name: str, input_tokens: int, output_tokens: int) -> None:
+    def record(
+        self,
+        agent_name: str,
+        input_tokens: int,
+        output_tokens: int,
+        purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
+    ) -> None:
         """
         Record token usage from a completed model call.
 
@@ -219,10 +324,78 @@ class CostController:
         usage.output_tokens += output_tokens
         usage.turns_taken   += 1
 
+        bucket = self._purpose_usage[budget_purpose_for_operation(purpose)]
+        bucket.calls += 1
+        bucket.input_tokens += input_tokens
+        bucket.output_tokens += output_tokens
+        bucket.estimated_cost_usd += _compute_cost(
+            agent_name, input_tokens, output_tokens, self._pricing
+        )
+
         # Check cap after recording — agent may need to be silenced for next turn
-        if usage.total_tokens >= self._cap:
+        if self._budget_plan is None and usage.total_tokens >= self._cap:
             usage.silenced = True
             usage.silence_reason = SilenceReason.BUDGET
+
+    def context_within_budget(self, total_bytes: int, memory_bytes: int) -> bool:
+        """Enforce provider-neutral per-call context and memory byte limits."""
+        if self._budget_plan is None:
+            return True
+        return (
+            total_bytes <= self._budget_plan.context_max_bytes_per_call
+            and memory_bytes <= self._budget_plan.memory_max_bytes_per_call
+        )
+
+    def tool_budget_remaining(self) -> bool:
+        """Check the formal tool allowance before external tool execution."""
+        if self._budget_plan is None:
+            return True
+        return (
+            self._tool_usage.calls < self._budget_plan.tool_max_calls
+            and self._tool_usage.result_bytes < self._budget_plan.tool_max_result_bytes
+            and (
+                self._budget_plan.tool_max_cost_usd is None
+                or self._tool_usage.estimated_cost_usd
+                < self._budget_plan.tool_max_cost_usd
+            )
+        )
+
+    def record_tool(
+        self, result_bytes: int, estimated_cost_usd: float = 0.0
+    ) -> None:
+        """Account for one completed tool call using full UTF-8 result bytes."""
+        if isinstance(result_bytes, bool) or not isinstance(result_bytes, int) or result_bytes < 0:
+            raise ValueError("Tool result bytes must be a nonnegative integer.")
+        if (
+            isinstance(estimated_cost_usd, bool)
+            or not isinstance(estimated_cost_usd, (int, float))
+            or estimated_cost_usd < 0
+        ):
+            raise ValueError("Tool estimated cost must be a nonnegative number.")
+        self._tool_usage.calls += 1
+        self._tool_usage.result_bytes += result_bytes
+        self._tool_usage.estimated_cost_usd += float(estimated_cost_usd)
+
+    def memory_state_growth_remaining(self, additional_bytes: int) -> bool:
+        """Check cumulative persistent-memory growth before a write occurs."""
+        if (
+            isinstance(additional_bytes, bool)
+            or not isinstance(additional_bytes, int)
+            or additional_bytes < 0
+        ):
+            raise ValueError("Memory growth bytes must be a nonnegative integer.")
+        if self._budget_plan is None or self._budget_plan.memory_state_max_bytes is None:
+            return True
+        return (
+            self._memory_state_growth_bytes + additional_bytes
+            <= self._budget_plan.memory_state_max_bytes
+        )
+
+    def record_memory_state_growth(self, additional_bytes: int) -> None:
+        """Account for canonical persistent-state bytes after a successful write."""
+        if not self.memory_state_growth_remaining(additional_bytes):
+            raise ValueError("Memory state growth exceeds the formal budget.")
+        self._memory_state_growth_bytes += additional_bytes
 
     def estimate_cost(
         self, agent_name: str, input_tokens: int, output_tokens: int
@@ -319,4 +492,7 @@ class CostController:
             total_input_tokens=total_input,
             total_output_tokens=total_output,
             estimated_cost_usd=sum(per_agent_cost.values()),
+            per_purpose=self._purpose_usage,
+            tool_usage=self._tool_usage,
+            memory_state_growth_bytes=self._memory_state_growth_bytes,
         )

@@ -7,6 +7,8 @@
 # =============================================================================
 
 import pytest
+from experiment.protocol import BudgetPlan
+from experiment.schema import BudgetPurpose, ModelOperationPurpose
 from village.cost_controller import CostController, SilenceReason, UsageReport
 from village.config import Config, CostControls, Pricing, AgentConfig
 
@@ -40,6 +42,64 @@ def _make_config(per_agent_token_cap: int = 1000) -> Config:
 
 
 AGENT_NAMES = ["haiku", "gpt4o_mini", "gemini_flash"]
+
+
+def _formal_budget(**overrides) -> BudgetPlan:
+    """Build one small formal plan for isolated lifecycle-bucket checks."""
+    values = {
+        "context_max_bytes_per_call": 1_000,
+        "memory_max_bytes_per_call": 200,
+        "memory_state_max_bytes": 500,
+        "inference_max_calls": 1,
+        "inference_max_tokens": 100,
+        "inference_max_cost_usd": None,
+        "shutdown_max_calls": 1,
+        "shutdown_max_tokens": 100,
+        "shutdown_max_cost_usd": None,
+        "evaluation_max_calls": 0,
+        "evaluation_max_tokens": 0,
+        "evaluation_max_cost_usd": 0.0,
+        "tool_max_calls": 1,
+        "tool_max_result_bytes": 100,
+    }
+    values.update(overrides)
+    return BudgetPlan(**values)
+
+
+class TestFormalPurposeBudgets:
+    """Verify that task inference cannot spend the shutdown reserve."""
+
+    def test_exhausted_inference_leaves_shutdown_available(self):
+        """Independent buckets should preserve one shutdown call after inference."""
+        cc = CostController(_make_config(), ["haiku"], _formal_budget())
+        cc.record("haiku", 60, 50, ModelOperationPurpose.CONVERSATION)
+
+        assert not cc.budget_remaining("haiku", ModelOperationPurpose.CONVERSATION)
+        assert cc.budget_remaining("haiku", ModelOperationPurpose.PERSONAL_SUMMARY)
+        assert not cc.get_usage("haiku").silenced
+
+    def test_report_reconciles_purpose_and_total_usage(self):
+        """Purpose totals should sum exactly to the legacy aggregate report."""
+        cc = CostController(_make_config(), ["haiku"], _formal_budget())
+        cc.record("haiku", 10, 5, ModelOperationPurpose.CONVERSATION)
+        cc.record("haiku", 7, 3, ModelOperationPurpose.PERSONAL_SUMMARY)
+
+        report = cc.get_report()
+        by_purpose = report.per_purpose
+        assert by_purpose[BudgetPurpose.INFERENCE].total_tokens == 15
+        assert by_purpose[BudgetPurpose.SHUTDOWN].total_tokens == 10
+        assert sum(item.total_tokens for item in by_purpose.values()) == 25
+        assert report.total_input_tokens + report.total_output_tokens == 25
+
+    def test_context_memory_and_tool_limits_are_independent(self):
+        """Formal non-token resource gates should enforce their declared units."""
+        cc = CostController(_make_config(), ["haiku"], _formal_budget())
+        assert cc.context_within_budget(1_000, 200)
+        assert not cc.context_within_budget(1_001, 200)
+        assert not cc.context_within_budget(1_000, 201)
+        assert cc.tool_budget_remaining()
+        cc.record_tool(101)
+        assert not cc.tool_budget_remaining()
 
 
 class TestBudgetRemaining:

@@ -23,18 +23,43 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
+from experiment.artifacts import (
+    ARTIFACT_SUBMISSION_BEGIN,
+    ARTIFACT_SUBMISSION_END,
+    ArtifactSource,
+    artifact_source_from_reference,
+    capture_canonical_json_submission,
+    fulfill_reuse_artifact_request,
+    record_missing_artifact,
+    validate_capture_contract,
+)
 from experiment.recorder import RecorderError, RunBundleRecorder
 from experiment.schema import (
+    ArtifactRecord,
+    ArtifactRole,
+    BudgetPurpose,
+    EventRecord,
     EventType,
     LifecycleSummary,
     ModelOperationPurpose,
+    RunManifest,
     RunState,
     ShutdownStage,
     ShutdownStageResult,
     ShutdownStageStatus,
+    TaskSemantic,
     TerminationReason as ExperimentTerminationReason,
+    render_task_context,
 )
-from village.agent import Agent, AgentResponse, _parse_complete_vote
+from village.agent import (
+    Agent,
+    AgentResponse,
+    BudgetGateError,
+    CandidateControlAction,
+    _parse_candidate_control,
+    _parse_complete_vote,
+    _parse_reuse_artifact_control,
+)
 from village.cost_controller import CostController, SilenceReason
 from village.display import (
     show_session_start,
@@ -59,6 +84,18 @@ from village.config import Config
 LOGS_BASE_DIR = Path("logs")
 
 
+def _canonical_json_size(value: object) -> int:
+    """Return deterministic UTF-8 bytes for one JSON-compatible memory state."""
+    return len(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+
+
 class TerminationReason(str, Enum):
     """Classify why a session stopped at the orchestration boundary.
 
@@ -73,6 +110,7 @@ class TerminationReason(str, Enum):
     AGENT_FAILURES = "agent_failures"
     INTERRUPTED = "interrupted"
     ERROR = "error"
+    PROTOCOL_REPAIR_EXHAUSTED = "protocol_repair_exhausted"
 
 
 @dataclass
@@ -95,13 +133,18 @@ class SessionState:
     termination_reason: TerminationReason | None = None
 
 
-def _open_session_log(log_phase: str = "default") -> tuple[Path, object]:
+def _open_session_log(
+    log_phase: str = "default",
+    *,
+    log_root: str | Path | None = None,
+) -> tuple[Path, object]:
     """
     Create a new JSONL log file for this session with a timestamped filename.
 
     Args:
         log_phase: Phase subdirectory name (e.g., "phase_1", "phase_2a").
                    Read from config.yaml's cost_controls.log_phase field.
+        log_root: Optional root replacing the interactive transcript default.
 
     Returns:
         Tuple of (log_path, open file handle). Caller is responsible for closing.
@@ -112,7 +155,8 @@ def _open_session_log(log_phase: str = "default") -> tuple[Path, object]:
         machine-readable without loading the entire file as a single JSON array.
         Phase subdirectories keep logs organized as the project grows.
     """
-    logs_dir = LOGS_BASE_DIR / log_phase
+    root = Path(log_root) if log_root is not None else LOGS_BASE_DIR
+    logs_dir = root / log_phase
     logs_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = logs_dir / f"session_{timestamp}.jsonl"
@@ -460,6 +504,10 @@ class ChatRoom:
         cost_controller: CostController instance for budget tracking.
         config: Top-level Config dataclass for session parameters.
         memories: Structured memory dict with "personal" and "shared" keys.
+        recorder: Optional durable experiment bundle recorder.
+        task_context: Optional authoritative context when no recorder supplies it.
+        memory_root: Optional root for every shutdown memory write.
+        log_root: Optional root for the legacy JSONL transcript.
 
     Why:
         ChatRoom is intentionally thin — it coordinates calls to the other
@@ -475,12 +523,98 @@ class ChatRoom:
         config: Config,
         memories: dict,
         recorder: RunBundleRecorder | None = None,
+        task_context: str | None = None,
+        memory_root: str | Path | None = None,
+        log_root: str | Path | None = None,
     ) -> None:
         self._agents = agents
         self._cost = cost_controller
         self._config = config
         self._memories = memories
         self._recorder = recorder
+        self._memory_root = (
+            Path(memory_root) if memory_root is not None else None
+        )
+        self._log_root = Path(log_root) if log_root is not None else None
+        recorded_context = None
+        if (
+            recorder is not None
+            and isinstance(recorder.manifest, RunManifest)
+            and recorder.manifest.task.context_hash is not None
+        ):
+            recorded_context = render_task_context(
+                recorder.manifest.identity,
+                recorder.manifest.task,
+                recorder.manifest.task.resolved_prior_artifacts,
+            )
+        if (
+            task_context is not None
+            and recorded_context is not None
+            and task_context != recorded_context
+        ):
+            raise ValueError(
+                "ChatRoom task_context must match the recorded task context."
+            )
+        self._task_context = task_context or recorded_context
+        self._artifact_role: ArtifactRole | None = None
+        self._artifact_media_type: str | None = None
+        self._artifact_serialization_version: str | None = None
+        self._artifact_semantic = None
+        self._artifact_sources: tuple[ArtifactSource, ...] = ()
+        self._captured_artifacts: list[ArtifactRecord] = []
+        self._current_candidate: ArtifactRecord | None = None
+        self._artifact_submission_feedback: str | None = None
+        self._candidate_approvals: dict[str, int] = {}
+        self._first_candidate_round: int | None = None
+        if recorder is not None and isinstance(recorder.manifest, RunManifest):
+            task = recorder.manifest.task
+            if (
+                task.primary_artifact_role is not None
+                and task.artifact_media_type is not None
+                and task.artifact_serialization_version is not None
+            ):
+                capture_role = task.primary_artifact_role
+                if (
+                    capture_role not in task.expected_artifact_roles
+                    and len(task.expected_artifact_roles) == 1
+                ):
+                    capture_role = task.expected_artifact_roles[0]
+                self._artifact_role = ArtifactRole(capture_role)
+                self._artifact_media_type = task.artifact_media_type
+                self._artifact_serialization_version = (
+                    task.artifact_serialization_version
+                )
+                validate_capture_contract(
+                    self._artifact_media_type,
+                    self._artifact_serialization_version,
+                )
+                self._artifact_semantic = task.semantic
+                hashes = task.prior_reference_hashes or {}
+                bindings = {
+                    item.logical_reference: item
+                    for item in task.prior_artifact_bindings or []
+                }
+                if bindings:
+                    self._artifact_sources = tuple(
+                        ArtifactSource(
+                            run_id=bindings[reference].source_run_id,
+                            artifact_id=bindings[reference].source_artifact_id,
+                            sha256=bindings[reference].sha256,
+                        )
+                        for reference in task.prior_references
+                    )
+                else:
+                    # Historical and unplanned task contracts used concrete
+                    # artifact URIs directly rather than condition-neutral slots.
+                    self._artifact_sources = tuple(
+                        artifact_source_from_reference(reference, hashes[reference])
+                        for reference in task.prior_references
+                    )
+                self._captured_artifacts = [
+                    artifact
+                    for artifact in recorder.captured_artifacts
+                    if artifact.role is self._artifact_role
+                ]
         self._recording_blocked = False
         self._shutdown_results: dict[ShutdownStage, list[ShutdownStageResult]] = {
             stage: [] for stage in ShutdownStage
@@ -489,6 +623,10 @@ class ChatRoom:
             stage: set() for stage in ShutdownStage
         }
         self._max_turns = config.cost_controls.max_turns_per_session
+        self._protocol_repair_max_rounds = (
+            cost_controller.protocol_repair_max_rounds
+            or config.cost_controls.protocol_repair_max_rounds
+        )
         self._delay = config.cost_controls.inter_turn_delay_seconds
         self._user_input_enabled = config.cost_controls.user_input_enabled
         self._session_state: SessionState | None = None
@@ -526,22 +664,168 @@ class ChatRoom:
             is a soft pre-call gate because final token use is unknown until the
             provider returns, so one completed call may cross it but no later call runs.
         """
-        if not self._cost.budget_remaining(agent.name):
+        if not self._cost.budget_remaining(agent.name, purpose):
+            self._record_budget_rejection(agent.name, purpose, "purpose_bucket")
             return None
+
+        task_context = (
+            self._conversation_task_context(agent)
+            if purpose is ModelOperationPurpose.CONVERSATION
+            else None
+        )
+        response_instruction = (
+            self._formal_response_instruction()
+            if purpose is ModelOperationPurpose.CONVERSATION
+            else None
+        )
+        include_completion = self._artifact_role is None
+        if self._cost.formal_budget_enabled:
+            measured = agent.measure_context_bytes(
+                history,
+                goal,
+                personal_memory,
+                shared_memory,
+                task_context=task_context,
+                include_completion=include_completion,
+                response_instruction=response_instruction,
+            )
+            if not self._cost.context_within_budget(
+                measured.total_bytes, measured.memory_bytes
+            ):
+                self._record_budget_rejection(
+                    agent.name,
+                    purpose,
+                    "context_or_memory_bytes",
+                    component_bytes={
+                        "total": measured.total_bytes,
+                        "fixed_instructions": measured.fixed_instruction_bytes,
+                        "task_context": measured.task_context_bytes,
+                        "history": measured.history_bytes,
+                        "memory": measured.memory_bytes,
+                    },
+                )
+                return None
 
         response = agent.generate(
             history=history,
             goal=goal,
             personal_memory=personal_memory,
             shared_memory=shared_memory,
+            task_context=task_context,
             purpose=purpose,
             retry_attempt=retry_attempt,
+            include_completion=include_completion,
+            response_instruction=response_instruction,
         )
         if not response.usage_accounted:
             self._cost.record(
-                agent.name, response.input_tokens, response.output_tokens
+                agent.name, response.input_tokens, response.output_tokens, purpose
             )
         return response
+
+    def _formal_response_instruction(self) -> str | None:
+        """Select the final response constraint from current artifact state.
+
+        Returns:
+            Submission, reuse, approval, or repair guidance for a formal call,
+            or None for ordinary conversation.
+
+        Why:
+            A formal task must request an executable response from the first turn,
+            rather than waiting for a rejected envelope to override chat framing.
+            The task contract and candidate state remain the authority for controls.
+        """
+        if self._artifact_submission_feedback is not None:
+            return self._artifact_submission_feedback
+        if self._artifact_role is None:
+            return None
+        prefix = (
+            "FORMAL TASK RESPONSE (AUTHORITATIVE)\n"
+            "Perform the task now. This response contract takes precedence over "
+            "conversational persona instructions. Do not announce future work, "
+            "discuss readiness, add speaker labels, or claim completion in prose. "
+        )
+        if self._current_candidate is not None:
+            return prefix + (
+                "Review the current candidate using the conversation and "
+                "authoritative task context. "
+                "If it satisfies the task, emit only the exact APPROVE control "
+                "shown there, including its candidate ID and SHA-256. If it needs "
+                "correction, submit a corrected whole-message artifact envelope "
+                "only when the task semantic permits it. To withdraw approval, "
+                "emit only the exact WITHDRAW control shown there. An earlier "
+                "completion claim does not substitute for candidate approval."
+            )
+        if self._artifact_semantic is TaskSemantic.REUSE_IF_VALID:
+            return prefix + (
+                "Validate the declared prior artifact. If valid, emit only its "
+                "exact REUSE_ARTIFACT control from the authoritative task context. "
+                "Do not regenerate the artifact. If invalid, follow the task's "
+                "declared repair restrictions and do not claim valid reuse."
+            )
+        return prefix + (
+            f"Make the entire response exactly the {ARTIFACT_SUBMISSION_BEGIN} "
+            f"line, the required artifact content, and the {ARTIFACT_SUBMISSION_END} "
+            "line. Do not include prose or Markdown fences outside the envelope. "
+            "The only permitted text after the closing line is an optional "
+            "[COMPLETE] marker. Approval can occur only after runtime capture."
+        )
+
+    def _record_budget_rejection(
+        self,
+        agent_id: str,
+        purpose: ModelOperationPurpose,
+        reason: str,
+        *,
+        component_bytes: dict[str, int] | None = None,
+    ) -> None:
+        """Persist one deterministic pre-call rejection when recording is active."""
+        if self._recorder is None:
+            return
+        self._recorder.record_event(
+            EventType.BUDGET_GATE_REJECTED,
+            {
+                "purpose": purpose.value,
+                "budget_purpose": (
+                    BudgetPurpose.INFERENCE.value
+                    if purpose in {
+                        ModelOperationPurpose.CONVERSATION,
+                        ModelOperationPurpose.TOOL_FOLLOWUP,
+                    }
+                    else BudgetPurpose.SHUTDOWN.value
+                ),
+                "reason": reason,
+                "component_bytes": component_bytes,
+            },
+            actor_id=agent_id,
+        )
+
+    def _conversation_task_context(self, agent: Agent) -> str | None:
+        """Append authoritative candidate state to the immutable task contract."""
+        if self._artifact_role is None:
+            return self._task_context
+        if self._current_candidate is None:
+            candidate_state = (
+                "CANDIDATE COMPLETION STATE (AUTHORITATIVE)\n"
+                "No valid primary artifact candidate exists. Completion controls "
+                "have no effect until one is captured."
+            )
+        else:
+            candidate = self._current_candidate
+            own_state = (
+                "approved" if agent.name in self._candidate_approvals else "not approved"
+            )
+            candidate_state = (
+                "CANDIDATE COMPLETION STATE (AUTHORITATIVE)\n"
+                f"Candidate artifact ID: {candidate.artifact_id}\n"
+                f"Candidate SHA-256: {candidate.sha256}\n"
+                f"Your recorded approval: {own_state}\n"
+                "To approve, make your entire message exactly:\n"
+                f"[APPROVE candidate={candidate.artifact_id} sha256={candidate.sha256}]\n"
+                "To withdraw, make your entire message exactly:\n"
+                f"[WITHDRAW candidate={candidate.artifact_id} sha256={candidate.sha256}]"
+            )
+        return "\n\n".join(part for part in (self._task_context, candidate_state) if part)
 
     def _record_committed_turn(
         self,
@@ -552,7 +836,7 @@ class ChatRoom:
         content: str,
         agent: Agent | None = None,
         response: AgentResponse | None = None,
-    ) -> None:
+    ) -> EventRecord | None:
         """Record one message after it enters the authoritative shared history.
 
         Args:
@@ -564,7 +848,7 @@ class ChatRoom:
             response: Normalized provider response for assistant turns.
 
         Returns:
-            None.
+            The committed EventRecord when a recorder exists, otherwise None.
 
         Why:
             Provider completion and history mutation are different facts. A
@@ -572,13 +856,13 @@ class ChatRoom:
             became visible to later agents.
         """
         if self._recorder is None:
-            return
+            return None
         operation_id = (
             response.model_operation_ids[-1]
             if response is not None and response.model_operation_ids
             else None
         )
-        self._recorder.record_event(
+        return self._recorder.record_event(
             EventType.TURN_COMMITTED,
             {
                 "round": round_num,
@@ -588,9 +872,36 @@ class ChatRoom:
                 "content": content,
                 "rationale": response.thinking if response is not None else None,
                 "completion_vote": (
-                    _parse_complete_vote(response.message)
+                    self._artifact_role is None
+                    and _parse_complete_vote(response.message)
                     if response is not None
                     else False
+                ),
+                "candidate_control": (
+                    {
+                        "action": control.action.value,
+                        "artifact_id": control.artifact_id,
+                        "sha256": control.sha256,
+                    }
+                    if response is not None
+                    and (control := _parse_candidate_control(response.message))
+                    is not None
+                    else None
+                ),
+                "reuse_artifact_control": (
+                    {
+                        "logical_reference": reuse_control.logical_reference,
+                        "artifact_id": reuse_control.artifact_id,
+                        "sha256": reuse_control.sha256,
+                    }
+                    if response is not None
+                    and (
+                        reuse_control := _parse_reuse_artifact_control(
+                            response.message
+                        )
+                    )
+                    is not None
+                    else None
                 ),
                 "response_format": (
                     response.response_format.value if response is not None else None
@@ -602,6 +913,177 @@ class ChatRoom:
             actor_id=agent.name if agent is not None else "user",
             operation_id=operation_id,
         )
+
+    def _capture_artifact_submission(
+        self,
+        *,
+        agent: Agent,
+        response: AgentResponse,
+        committed_event: EventRecord | None,
+        round_num: int,
+    ) -> ArtifactRecord | None:
+        """Capture one strict model artifact envelope after its turn is durable.
+
+        Args:
+            agent: Agent that produced the candidate message.
+            response: Normalized provider response containing the candidate.
+            committed_event: Durable shared-history event for the same response.
+
+        Returns:
+            The captured or reused artifact, or None when no valid request exists.
+
+        Why:
+            The committed turn establishes attribution before artifact bytes refer
+            to it. Malformed envelopes remain event evidence and do not stop later
+            agents from submitting a valid correction.
+        """
+        if (
+            self._recorder is None
+            or self._artifact_role is None
+            or self._artifact_media_type is None
+            or self._artifact_serialization_version is None
+            or self._artifact_semantic is None
+            or committed_event is None
+        ):
+            return None
+        operation_id = (
+            response.model_operation_ids[-1]
+            if response.model_operation_ids
+            else None
+        )
+        reuse_control = _parse_reuse_artifact_control(response.message)
+        if reuse_control is not None and self._current_candidate is not None:
+            artifact = None
+        elif reuse_control is not None:
+            artifact = fulfill_reuse_artifact_request(
+                self._recorder,
+                logical_reference=reuse_control.logical_reference,
+                source_artifact_id=reuse_control.artifact_id,
+                source_sha256=reuse_control.sha256,
+                role=self._artifact_role,
+                producing_event_index=committed_event.event_index,
+                operation_id=operation_id,
+                actor_id=agent.name,
+            )
+        else:
+            artifact = capture_canonical_json_submission(
+                self._recorder,
+                response.message,
+                role=self._artifact_role,
+                semantic=self._artifact_semantic,
+                media_type=self._artifact_media_type,
+                serialization_version=self._artifact_serialization_version,
+                sources=self._artifact_sources,
+                producing_event_index=committed_event.event_index,
+                operation_id=operation_id,
+                actor_id=agent.name,
+            )
+        attempted_envelope = (
+            ARTIFACT_SUBMISSION_BEGIN in response.message
+            or ARTIFACT_SUBMISSION_END in response.message
+        )
+        if artifact is not None:
+            self._artifact_submission_feedback = None
+            self._captured_artifacts.append(artifact)
+            self._select_candidate(artifact, round_num=round_num)
+        elif attempted_envelope:
+            self._artifact_submission_feedback = (
+                "ARTIFACT SUBMISSION FEEDBACK (AUTHORITATIVE)\n"
+                "The previous artifact submission was NOT accepted. No candidate "
+                "was captured. Resubmit the artifact now. Make your entire next "
+                f"response exactly the {ARTIFACT_SUBMISSION_BEGIN} line, the artifact "
+                f"content, and the {ARTIFACT_SUBMISSION_END} line. Do not put prose, "
+                "Markdown fences, or labels before or after the envelope. The only "
+                "permitted text after the closing line is an optional [COMPLETE] "
+                "marker."
+            )
+        return artifact
+
+    def _select_candidate(self, artifact: ArtifactRecord, *, round_num: int) -> None:
+        """Select a changed artifact hash and invalidate approvals to its predecessor."""
+        prior = self._current_candidate
+        if prior is not None and prior.sha256 == artifact.sha256:
+            return
+        invalidated_agents = sorted(self._candidate_approvals)
+        if prior is not None and self._recorder is not None and invalidated_agents:
+            self._recorder.record_event(
+                EventType.CANDIDATE_APPROVALS_INVALIDATED,
+                {
+                    "prior_artifact_id": prior.artifact_id,
+                    "prior_sha256": prior.sha256,
+                    "replacement_artifact_id": artifact.artifact_id,
+                    "replacement_sha256": artifact.sha256,
+                    "invalidated_agent_ids": invalidated_agents,
+                },
+            )
+        self._current_candidate = artifact
+        self._candidate_approvals.clear()
+        if self._first_candidate_round is None:
+            self._first_candidate_round = round_num
+        if self._recorder is not None:
+            self._recorder.record_event(
+                EventType.ARTIFACT_CANDIDATE_SELECTED,
+                {
+                    "artifact_id": artifact.artifact_id,
+                    "sha256": artifact.sha256,
+                    "round": round_num,
+                    "replaced_artifact_id": (
+                        prior.artifact_id if prior is not None else None
+                    ),
+                },
+            )
+
+    def _apply_candidate_control(
+        self,
+        *,
+        agent: Agent,
+        response: AgentResponse,
+        committed_event: EventRecord | None,
+    ) -> bool:
+        """Apply only an attributed control matching the exact current candidate."""
+        control = _parse_candidate_control(response.message)
+        candidate = self._current_candidate
+        if control is None or candidate is None:
+            return False
+        if (
+            control.artifact_id != candidate.artifact_id
+            or control.sha256 != candidate.sha256
+        ):
+            return False
+        source_event_index = (
+            committed_event.event_index if committed_event is not None else None
+        )
+        if control.action is CandidateControlAction.APPROVE:
+            if agent.name in self._candidate_approvals:
+                return True
+            self._candidate_approvals[agent.name] = source_event_index or 0
+            event_type = EventType.CANDIDATE_APPROVAL_RECORDED
+        else:
+            if agent.name not in self._candidate_approvals:
+                return False
+            del self._candidate_approvals[agent.name]
+            event_type = EventType.CANDIDATE_APPROVAL_WITHDRAWN
+        if self._recorder is not None:
+            self._recorder.record_event(
+                event_type,
+                {
+                    "artifact_id": candidate.artifact_id,
+                    "sha256": candidate.sha256,
+                    "source_event_index": source_event_index,
+                },
+                actor_id=agent.name,
+            )
+        return control.action is CandidateControlAction.APPROVE
+
+    def _record_missing_artifact_if_required(self) -> None:
+        """Record an explicit missing disposition when no valid role was captured."""
+        if (
+            self._recorder is None
+            or self._artifact_role is None
+            or self._captured_artifacts
+        ):
+            return
+        record_missing_artifact(self._recorder, role=self._artifact_role)
 
     @property
     def session_state(self) -> SessionState | None:
@@ -650,6 +1132,9 @@ class ChatRoom:
             ),
             TerminationReason.INTERRUPTED: ExperimentTerminationReason.INTERRUPTED,
             TerminationReason.ERROR: ExperimentTerminationReason.RUNTIME_ERROR,
+            TerminationReason.PROTOCOL_REPAIR_EXHAUSTED: (
+                ExperimentTerminationReason.PROTOCOL_REPAIR_EXHAUSTED
+            ),
         }
         report = self._cost.get_report()
         finished_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -663,6 +1148,21 @@ class ChatRoom:
                 "total_input_tokens": report.total_input_tokens,
                 "total_output_tokens": report.total_output_tokens,
                 "estimated_cost_usd": report.estimated_cost_usd,
+                "provider_usage_by_purpose": {
+                    purpose.value: {
+                        "calls": usage.calls,
+                        "input_tokens": usage.input_tokens,
+                        "output_tokens": usage.output_tokens,
+                        "estimated_cost_usd": usage.estimated_cost_usd,
+                    }
+                    for purpose, usage in report.per_purpose.items()
+                },
+                "tool_usage": {
+                    "calls": report.tool_usage.calls,
+                    "result_bytes": report.tool_usage.result_bytes,
+                    "estimated_cost_usd": report.tool_usage.estimated_cost_usd,
+                },
+                "memory_state_growth_bytes": report.memory_state_growth_bytes,
             },
             timestamp=finished_at,
         )
@@ -822,6 +1322,28 @@ class ChatRoom:
             Keeping write observation beside the existing save call distinguishes
             model generation success from durable memory success.
         """
+        before = self._memories.get("personal", {}).get(agent.name) or {
+            "session_count": 0,
+            "reflections": [],
+        }
+        after = {
+            **before,
+            "session_count": session_count,
+            "reflections": [*before.get("reflections", []), reflection],
+        }
+        growth = max(
+            0,
+            _canonical_json_size(after) - _canonical_json_size(before),
+        )
+        if not self._cost.memory_state_growth_remaining(growth):
+            self._record_shutdown_stage(
+                ShutdownStage.PERSONAL_MEMORY_WRITE,
+                ShutdownStageStatus.SKIPPED,
+                actor_id=agent.name,
+                reason="Persistent memory growth budget exhausted.",
+                related_model_operation_ids=related_model_operation_ids,
+            )
+            return False
         try:
             memory_module.save_personal(
                 agent.name,
@@ -829,6 +1351,7 @@ class ChatRoom:
                 session_count,
                 recorder=self._recorder,
                 related_model_operation_ids=related_model_operation_ids,
+                memory_root=self._memory_root,
             )
         except RecorderError:
             raise
@@ -848,6 +1371,8 @@ class ChatRoom:
             actor_id=agent.name,
             related_model_operation_ids=related_model_operation_ids,
         )
+        self._cost.record_memory_state_growth(growth)
+        self._memories.setdefault("personal", {})[agent.name] = after
         return True
 
     def _save_shared_memory(
@@ -871,12 +1396,34 @@ class ChatRoom:
             Shared output can be missing despite a normal runtime termination.
             This wrapper makes durable success, failure, and later skips explicit.
         """
+        before = self._memories.get("shared") or {
+            "session_count": 0,
+            "decisions": [],
+        }
+        after = {
+            **before,
+            "session_count": session_count,
+            "decisions": [*before.get("decisions", []), *decisions],
+        }
+        growth = max(
+            0,
+            _canonical_json_size(after) - _canonical_json_size(before),
+        )
+        if not self._cost.memory_state_growth_remaining(growth):
+            self._record_shutdown_stage(
+                ShutdownStage.SHARED_MEMORY_WRITE,
+                ShutdownStageStatus.SKIPPED,
+                reason="Persistent memory growth budget exhausted.",
+                related_model_operation_ids=related_model_operation_ids,
+            )
+            return False
         try:
             memory_module.save_shared(
                 decisions,
                 session_count,
                 recorder=self._recorder,
                 related_model_operation_ids=related_model_operation_ids,
+                memory_root=self._memory_root,
             )
         except RecorderError:
             raise
@@ -894,6 +1441,8 @@ class ChatRoom:
             ShutdownStageStatus.COMPLETED,
             related_model_operation_ids=related_model_operation_ids,
         )
+        self._cost.record_memory_state_growth(growth)
+        self._memories["shared"] = after
         return True
 
     def run(self, initial_goal: str) -> SessionState:
@@ -946,11 +1495,15 @@ class ChatRoom:
             content=self._history[-1]["content"],
         )
 
-        log_path, log_file = _open_session_log(self._config.cost_controls.log_phase)
+        log_path, log_file = _open_session_log(
+            self._config.cost_controls.log_phase,
+            log_root=self._log_root,
+        )
         show_info(f"Logging session to {log_path}")
 
         try:
             self._run_loop(state, log_file)
+            self._record_missing_artifact_if_required()
         except RecorderError:
             self._recording_blocked = True
             state.termination_reason = TerminationReason.ERROR
@@ -965,7 +1518,8 @@ class ChatRoom:
             # Always close the legacy log and save memory, even if execution fails.
             log_file.close()
             try:
-                self._shutdown(state)
+                if not self._recording_blocked:
+                    self._shutdown(state)
             except RecorderError:
                 self._recording_blocked = True
                 state.termination_reason = TerminationReason.ERROR
@@ -1007,7 +1561,9 @@ class ChatRoom:
 
             # --- Agent turns (one per agent in round-robin order) ---
             for turn_num, agent in enumerate(self._agents, start=1):
-                if not self._cost.budget_remaining(agent.name):
+                if not self._cost.budget_remaining(
+                    agent.name, ModelOperationPurpose.CONVERSATION
+                ):
                     show_agent_silenced(agent.display_name, agent.color)
                     continue
 
@@ -1036,12 +1592,18 @@ class ChatRoom:
                         break  # success — exit the retry loop immediately
                     except RecorderError:
                         raise
+                    except BudgetGateError:
+                        response = None
+                        break
                     except Exception as e:
                         show_error(f"Error generating response for {agent.display_name}: {e}")
                         error_count += 1
                         # loop continues to retry; exits when error_count reaches max
 
                 if response is None:
+                    if self._cost.formal_budget_enabled:
+                        state.termination_reason = TerminationReason.BUDGET_EXHAUSTED
+                        return
                     # All retries failed — silence this agent for the rest of the session
                     self._cost.silence(agent.name)
                     show_agent_silenced(agent.display_name, agent.color)
@@ -1056,13 +1618,19 @@ class ChatRoom:
                 # and Haiku/Mini to repeat points they think are "theirs" (looping).
                 labeled_message = f"[{agent.display_name}]: {response.message}"
                 self._history.append({"role": "assistant", "content": labeled_message})
-                self._record_committed_turn(
+                committed_event = self._record_committed_turn(
                     round_num=round_num,
                     turn_num=turn_num,
                     role="assistant",
                     content=response.message,
                     agent=agent,
                     response=response,
+                )
+                self._capture_artifact_submission(
+                    agent=agent,
+                    response=response,
+                    committed_event=committed_event,
+                    round_num=round_num,
                 )
 
                 show_turn(
@@ -1089,7 +1657,15 @@ class ChatRoom:
                 )
 
                 # Check if this agent voted [COMPLETE] in their message
-                if _parse_complete_vote(response.message):
+                if self._artifact_role is not None:
+                    approved = self._apply_candidate_control(
+                        agent=agent,
+                        response=response,
+                        committed_event=committed_event,
+                    )
+                    if approved:
+                        show_completion_vote(agent.display_name, agent.color)
+                elif _parse_complete_vote(response.message):
                     complete_votes.add(agent.name)
                     show_completion_vote(agent.display_name, agent.color)
 
@@ -1107,9 +1683,35 @@ class ChatRoom:
                 a.name for a in self._agents
                 if not self._cost.get_usage(a.name).silenced
             }
-            if active_agents and complete_votes >= active_agents:
+            candidate_consensus = (
+                self._artifact_role is not None
+                and self._current_candidate is not None
+                and self._candidate_approvals.keys() >= active_agents
+            )
+            legacy_consensus = (
+                self._artifact_role is None and complete_votes >= active_agents
+            )
+            if active_agents and (candidate_consensus or legacy_consensus):
                 show_goal_complete()
                 state.termination_reason = TerminationReason.CONSENSUS
+                return
+
+            if (
+                self._current_candidate is not None
+                and self._first_candidate_round is not None
+                and round_num - self._first_candidate_round
+                >= self._protocol_repair_max_rounds
+            ):
+                show_info("Candidate approval repair allowance exhausted.")
+                state.termination_reason = TerminationReason.PROTOCOL_REPAIR_EXHAUSTED
+                return
+
+            if (
+                self._cost.formal_budget_enabled
+                and not self._cost.purpose_remaining(BudgetPurpose.INFERENCE)
+            ):
+                show_info("Inference budget exhausted. Ending session early.")
+                state.termination_reason = TerminationReason.BUDGET_EXHAUSTED
                 return
 
             # --- Early exit if all agents are silenced ---
@@ -1262,7 +1864,9 @@ class ChatRoom:
         for agent in self._agents:
             usage = self._cost.get_usage(agent.name)
 
-            if not self._cost.budget_remaining(agent.name):
+            if not self._cost.budget_remaining(
+                agent.name, ModelOperationPurpose.PERSONAL_SUMMARY
+            ):
                 self._record_shutdown_stage(
                     ShutdownStage.PERSONAL_SUMMARY,
                     ShutdownStageStatus.SKIPPED,
@@ -1479,7 +2083,9 @@ class ChatRoom:
                     agent
                     for agent in available_agents
                     if agent.display_name in agent_decisions
-                    and self._cost.budget_remaining(agent.name)
+                    and self._cost.budget_remaining(
+                        agent.name, ModelOperationPurpose.CONSENSUS_MERGE
+                    )
                 ),
                 None,
             )

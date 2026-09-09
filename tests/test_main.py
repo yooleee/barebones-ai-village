@@ -2,15 +2,33 @@
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
 import main as main_module
 from experiment.inspection import InspectionStatus, inspect_run_bundle
+from experiment.protocol import (
+    BudgetPlan,
+    ConditionSpec,
+    PriorArtifactSlot,
+    ProtocolValidationError,
+    RunPlan,
+    TaskDefinition,
+    TaskInstance,
+    TaskSplit,
+    canonical_json_sha256,
+)
+from experiment.recorder import content_sha256
 from experiment.schema import (
+    ArtifactRole,
     CodeState,
+    ResolvedArtifactBinding,
     RunManifest,
     RunState,
     ShutdownStageStatus,
@@ -18,6 +36,144 @@ from experiment.schema import (
     TerminationReason,
 )
 from village.config import ConfigError, load_config
+
+
+def test_run_session_accepts_explicit_roots_and_injected_agent_builder(tmp_path):
+    """Programmatic execution should use caller-owned paths without loading YAML."""
+    config = MagicMock(name="config")
+    config.agents = {
+        "haiku": SimpleNamespace(name="haiku", enabled=True),
+    }
+    config.experiment.run_root = str(tmp_path / "runs")
+    manifest = MagicMock(name="manifest")
+    recorder = MagicMock(name="recorder")
+    recorder.bundle_path = tmp_path / "runs" / "run-one"
+    agents = [SimpleNamespace(name="haiku")]
+    memories = {"personal": {"haiku": None}, "shared": None}
+    state = SimpleNamespace(termination_reason="consensus")
+    builder = MagicMock(return_value=agents)
+    memory_root = tmp_path / "memory"
+    log_root = tmp_path / "logs"
+
+    with (
+        patch.object(main_module, "_build_run_manifest", return_value=manifest),
+        patch.object(main_module, "RunBundleRecorder", return_value=recorder),
+        patch.object(
+            main_module.memory_module, "load_all", return_value=memories
+        ) as mock_load_memory,
+        patch.object(main_module, "CostController") as mock_cost_controller,
+        patch.object(main_module, "ChatRoom") as mock_chat_room,
+    ):
+        mock_chat_room.return_value.run.return_value = state
+        result = main_module.run_session(
+            config,
+            "Test goal",
+            memory_root=memory_root,
+            log_root=log_root,
+            agent_builder=builder,
+        )
+
+    mock_load_memory.assert_called_once_with(
+        ["haiku"], recorder=recorder, memory_root=memory_root
+    )
+    mock_chat_room.assert_called_once_with(
+        agents=agents,
+        cost_controller=mock_cost_controller.return_value,
+        config=config,
+        memories=memories,
+        recorder=recorder,
+        memory_root=memory_root,
+        log_root=log_root,
+    )
+    assert result.state is state
+    assert result.bundle_path == recorder.bundle_path
+    assert result.usage is mock_cost_controller.return_value.get_report.return_value
+    assert Path(config.experiment.run_root) == tmp_path / "runs"
+
+
+def _phase3_run_plan(config, prompt: str) -> RunPlan:
+    """Build a resolved plan that exactly matches the checked-in runtime config."""
+    controls = config.cost_controls
+    active = [agent for agent in config.agents.values() if agent.enabled]
+    budget = BudgetPlan(
+        context_max_bytes_per_call=64_000,
+        memory_max_bytes_per_call=16_000,
+        memory_state_max_bytes=64_000,
+        inference_max_calls=30,
+        inference_max_tokens=controls.per_agent_token_cap,
+        inference_max_cost_usd=None,
+        shutdown_max_calls=9,
+        shutdown_max_tokens=8_000,
+        shutdown_max_cost_usd=None,
+        evaluation_max_calls=0,
+        evaluation_max_tokens=0,
+        evaluation_max_cost_usd=0.0,
+        tool_max_calls=0,
+        tool_max_result_bytes=0,
+    )
+    definition = TaskDefinition(
+        task_definition_id=config.experiment.task_definition_id,
+        version=config.experiment.task_definition_version,
+        task_family="unit-2-test",
+        description="Exercise resolved identity and semantic prompting.",
+        prompt_template="{{prompt}}",
+        allowed_semantics=(TaskSemantic.PRODUCE_NEW,),
+        input_schema={"prompt": {"type": "string"}},
+        artifact_roles=("primary_deliverable",),
+        primary_artifact_role="primary_deliverable",
+        artifact_media_type="application/json",
+        artifact_serialization_version="canonical-json-1",
+        deterministic_grader_ids=("schema-check",),
+        deterministic_grader_versions={"schema-check": "1.0"},
+        rubric_id=None,
+        rubric_version=None,
+        critical_criteria=("valid_schema",),
+        noncritical_criteria=(),
+        default_budget=budget,
+        required_tools=tuple(main_module._enabled_tools(config)),
+    )
+    instance = TaskInstance(
+        task_instance_id="scenario-unit-2-step-1",
+        task_definition_id=definition.task_definition_id,
+        task_definition_version=definition.version,
+        scenario_id="scenario-unit-2",
+        split=TaskSplit.DEVELOPMENT,
+        inputs={"prompt": prompt},
+        prompt=prompt,
+        semantic=TaskSemantic.PRODUCE_NEW,
+        prior_artifact_references=(),
+        sequence_id="scenario-unit-2-sequence",
+        sequence_position=1,
+        predecessor_task_instance_ids=(),
+        expected_artifact_roles=("primary_deliverable",),
+        instance_seed=11,
+        source_fixture_hash="e" * 64,
+    )
+    condition = ConditionSpec(
+        condition_id=config.experiment.condition_id,
+        memory_policy_name=config.experiment.memory_policy_name,
+        memory_policy_version=config.experiment.memory_policy_version,
+        memory_parameters={"history_window": controls.memory_history_window},
+        agent_ids=tuple(agent.name for agent in active),
+        model_ids={agent.name: agent.model for agent in active},
+        persona_hashes={
+            agent.name: content_sha256(agent.persona) for agent in active
+        },
+        prompt_template_version=config.experiment.prompt_template_version,
+        prompt_template_hash=main_module.get_prompt_template_hash(),
+        generation_settings=main_module._generation_settings(config, active),
+        context_rules={"memory_precedence": "after_task_contract"},
+        tools=tuple(main_module._enabled_tools(config)),
+        budget=budget,
+    )
+    return RunPlan(
+        experiment_id="phase3-development",
+        run_id=str(uuid4()),
+        trial_id="trial-unit-2",
+        task_definition=definition,
+        task_instance=instance,
+        condition=condition,
+    )
 
 
 @pytest.mark.parametrize(
@@ -67,11 +223,16 @@ def test_main_wires_memory_and_cost_to_active_agents(
         recorder=recorder,
         cost_estimator=mock_cost_controller.return_value.estimate_cost,
         usage_recorder=mock_cost_controller.return_value.record,
+        tool_budget_gate=mock_cost_controller.return_value.tool_budget_remaining,
+        tool_usage_recorder=mock_cost_controller.return_value.record_tool,
+        model_budget_gate=mock_cost_controller.return_value.budget_remaining,
+        context_budget_gate=mock_cost_controller.return_value.context_within_budget,
     )
     mock_load_memory.assert_called_once_with(agent_names, recorder=recorder)
     mock_cost_controller.assert_called_once_with(
         config=config,
         agent_names=agent_names,
+        budget_plan=None,
     )
     mock_chat_room.assert_called_once_with(
         agents=agents,
@@ -153,6 +314,181 @@ def test_manifest_builder_captures_current_configuration_with_fresh_ids():
     ]
     assert len(first.lifecycle.requested_shutdown_stages) == 5
     assert first.code_state == code_state
+    assert first.execution.generation_settings["haiku"] == {
+        "max_output_tokens": 1024,
+        "temperature": "provider_default",
+        "thinking_enabled": config.cost_controls.thinking_enabled,
+        "user_input_enabled": config.cost_controls.user_input_enabled,
+    }
+
+
+def test_manifest_builder_records_explicit_memory_sources(tmp_path):
+    """Manifest provenance should name the same isolated root used at runtime."""
+    config = load_config("config.yaml")
+    memory_root = tmp_path / "trial-memory"
+
+    manifest = main_module._build_run_manifest(
+        config,
+        "Write a new poem.",
+        memory_root=memory_root,
+    )
+
+    assert manifest.memory.requested_sources == [
+        str(memory_root / "haiku.json"),
+        str(memory_root / "gpt4o_mini.json"),
+        str(memory_root / "gemini_flash.json"),
+        str(memory_root / "shared.json"),
+    ]
+
+
+def test_manifest_builder_preserves_resolved_plan_identities_and_task_context():
+    """A controlled run must not replace matched identities with fresh UUIDs."""
+    config = load_config("config.yaml")
+    prompt = "Produce the requested canonical specification."
+    plan = _phase3_run_plan(config, prompt)
+
+    manifest = main_module._build_run_manifest(
+        config,
+        prompt,
+        run_plan=plan,
+        resolved_prior_artifacts={},
+    )
+
+    assert manifest.run_id == plan.run_id
+    assert manifest.identity.task_instance_id == plan.task_instance.task_instance_id
+    assert manifest.identity.trial_id == plan.trial_id
+    assert manifest.identity.sequence_id == plan.task_instance.sequence_id
+    assert manifest.identity.sequence_position == plan.task_instance.sequence_position
+    assert manifest.task.semantic is TaskSemantic.PRODUCE_NEW
+    assert manifest.task.expected_artifact_roles == ["primary_deliverable"]
+    assert manifest.task.artifact_media_type == "application/json"
+    assert manifest.task.artifact_serialization_version == "canonical-json-1"
+    assert manifest.task.inputs == plan.task_instance.to_dict()["inputs"]
+    rendered_context = main_module.render_task_context(
+        manifest.identity,
+        manifest.task,
+        manifest.task.resolved_prior_artifacts,
+    )
+    assert "SEMANTIC: produce_new" in rendered_context
+    assert "earlier completion claim does not fulfill" in rendered_context
+    assert "STRUCTURED INPUTS (AUTHORITATIVE JSON):" in rendered_context
+    assert f'{{"prompt":"{prompt}"}}' in rendered_context
+    assert "make the entire message exactly the [ARTIFACT_SUBMISSION] line" in (
+        rendered_context
+    )
+    assert "[ARTIFACT_SUBMISSION]" in rendered_context
+    assert manifest.run_plan_hash == canonical_json_sha256(plan)
+    assert manifest.execution.budget_plan == plan.condition.budget.to_dict()
+
+
+def test_manifest_hashes_prior_artifact_as_exact_utf8_bytes():
+    """Lineage hashes must match stored artifact bytes, not a JSON string wrapper."""
+    config = load_config("config.yaml")
+    base = _phase3_run_plan(config, "Revise the canonical specification.")
+    logical_reference = "prior-primary-deliverable"
+    source_run_id = "11111111-1111-4111-8111-111111111111"
+    source_artifact_id = "22222222-2222-4222-8222-222222222222"
+    source_task_instance_id = "scenario-unit-2-step-0"
+    content = '{"version":1}\n'
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    definition = replace(
+        base.task_definition,
+        allowed_semantics=(TaskSemantic.PRODUCE_NEW, TaskSemantic.REVISE),
+    )
+    instance = replace(
+        base.task_instance,
+        semantic=TaskSemantic.REVISE,
+        prior_artifact_references=(logical_reference,),
+        sequence_position=2,
+        predecessor_task_instance_ids=(source_task_instance_id,),
+        prior_artifact_slots=(
+            PriorArtifactSlot(
+                logical_reference=logical_reference,
+                source_task_instance_id=source_task_instance_id,
+                artifact_role=ArtifactRole.PRIMARY_DELIVERABLE,
+            ),
+        ),
+    )
+    binding = ResolvedArtifactBinding(
+        logical_reference=logical_reference,
+        source_run_id=source_run_id,
+        source_task_instance_id=source_task_instance_id,
+        source_artifact_id=source_artifact_id,
+        artifact_role=ArtifactRole.PRIMARY_DELIVERABLE,
+        sha256=digest,
+        media_type="application/json",
+        serialization_version="canonical-json-1",
+    )
+    plan = replace(
+        base,
+        task_definition=definition,
+        task_instance=instance,
+        prior_artifact_bindings=(binding,),
+        task_definition_hash=None,
+        task_instance_hash=None,
+    )
+    config.experiment.task_semantic = "revise"
+    config.experiment.prior_references = [logical_reference]
+
+    manifest = main_module._build_run_manifest(
+        config,
+        instance.prompt,
+        run_plan=plan,
+        resolved_prior_artifacts={logical_reference: content},
+    )
+
+    assert manifest.task.prior_reference_hashes == {
+        logical_reference: digest
+    }
+    assert manifest.task.prior_artifact_bindings == [binding]
+    rendered = main_module.render_task_context(
+        manifest.identity,
+        manifest.task,
+        manifest.task.resolved_prior_artifacts,
+    )
+    assert (
+        f"SOURCE ARTIFACT: artifact://{source_run_id}/{source_artifact_id}"
+        in rendered
+    )
+
+
+def test_manifest_builder_rejects_a_plan_for_different_runtime_controls():
+    """Resolved identities cannot be attached to a differently configured model."""
+    config = load_config("config.yaml")
+    plan = _phase3_run_plan(config, "Produce a specification.")
+    config.agents["haiku"] = replace(
+        config.agents["haiku"], model="different-model"
+    )
+
+    with pytest.raises(ProtocolValidationError, match="model_ids"):
+        main_module._build_run_manifest(
+            config,
+            plan.task_instance.prompt,
+            run_plan=plan,
+        )
+
+
+def test_main_stops_unresolved_prior_references_before_provider_construction():
+    """A continuation-like task cannot create adapters without exact prior content."""
+    config = load_config("config.yaml")
+    config.experiment.task_semantic = "revise"
+    config.experiment.prior_references = ["artifact-1"]
+
+    with (
+        patch.object(main_module, "load_dotenv"),
+        patch.object(main_module, "load_config", return_value=config),
+        patch.object(main_module, "show_error") as mock_show_error,
+        patch.object(main_module, "RunBundleRecorder") as mock_recorder,
+        patch.object(main_module, "build_agents") as mock_build,
+        patch("builtins.input", return_value="Revise the prior artifact."),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main_module.main()
+
+    assert exit_info.value.code == 1
+    assert "prior_reference_hashes" in mock_show_error.call_args.args[0]
+    mock_recorder.assert_not_called()
+    mock_build.assert_not_called()
 
 
 def test_main_reports_configuration_validation_errors():
@@ -205,6 +541,29 @@ def test_provider_setup_failure_finalizes_all_shutdown_stages(tmp_path):
         item.status is ShutdownStageStatus.SKIPPED
         for item in manifest.lifecycle.shutdown_stages
     )
+    inspection = inspect_run_bundle(bundle)
+    assert inspection.status is InspectionStatus.VALID
+    assert inspection.termination_reason == "provider_failure"
+
+
+def test_run_session_raises_startup_error_without_exiting(tmp_path):
+    """Programmatic callers should receive an exception and an inspectable bundle."""
+    config = load_config("config.yaml")
+    config.experiment.run_root = str(tmp_path / "runs")
+
+    with (
+        patch.object(main_module.memory_module, "load_all", return_value={}),
+        pytest.raises(main_module.SessionStartupError, match="client setup failed"),
+    ):
+        main_module.run_session(
+            config,
+            "Test goal",
+            agent_builder=MagicMock(
+                side_effect=RuntimeError("client setup failed")
+            ),
+        )
+
+    bundle = next((tmp_path / "runs").iterdir())
     inspection = inspect_run_bundle(bundle)
     assert inspection.status is InspectionStatus.VALID
     assert inspection.termination_reason == "provider_failure"

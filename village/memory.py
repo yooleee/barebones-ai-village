@@ -30,11 +30,21 @@ from experiment.schema import EventType, JsonValue
 MEMORY_DIR = Path("data/memory")
 
 
-def memory_source_paths(agent_names: list[str]) -> list[str]:
+def _resolve_memory_root(memory_root: str | Path | None) -> Path:
+    """Return an explicit memory root or the interactive compatibility default."""
+    return Path(memory_root) if memory_root is not None else MEMORY_DIR
+
+
+def memory_source_paths(
+    agent_names: list[str],
+    *,
+    memory_root: str | Path | None = None,
+) -> list[str]:
     """Return every personal and shared path requested by the current policy.
 
     Args:
         agent_names: Enabled agent identities in configured order.
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         Personal paths followed by the shared-memory path.
@@ -43,7 +53,9 @@ def memory_source_paths(agent_names: list[str]) -> list[str]:
         The run manifest must declare intended memory sources before loading them,
         including files that are currently absent.
     """
-    return [str(_agent_path(name)) for name in agent_names] + [str(_shared_path())]
+    return [
+        str(_agent_path(name, memory_root=memory_root)) for name in agent_names
+    ] + [str(_shared_path(memory_root=memory_root))]
 
 
 def _state_hash(value: dict | None) -> str | None:
@@ -95,6 +107,7 @@ def select_context_references(
     shared: dict | None,
     *,
     window: int,
+    memory_root: str | Path | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Identify exactly the stored items rendered into one agent prompt.
 
@@ -103,6 +116,7 @@ def select_context_references(
         personal: Loaded personal memory state, or None.
         shared: Loaded shared memory state, or None.
         window: Same recent-entry bound used by the prompt renderer.
+        memory_root: Optional root used in the recorded item paths.
 
     Returns:
         Ordered shared then personal item references matching prompt rendering.
@@ -119,7 +133,7 @@ def select_context_references(
         references.extend(
             _item_reference(
                 scope="shared",
-                path=_shared_path(),
+                path=_shared_path(memory_root=memory_root),
                 json_pointer=f"/decisions/{index}",
                 content=decisions[index],
             )
@@ -133,7 +147,7 @@ def select_context_references(
             _item_reference(
                 scope="personal",
                 owner_id=agent_name,
-                path=_agent_path(agent_name),
+                path=_agent_path(agent_name, memory_root=memory_root),
                 json_pointer=f"/reflections/{index}",
                 content=reflections[index],
             )
@@ -243,12 +257,17 @@ def _observe_load(
     return loaded
 
 
-def _agent_path(agent_name: str) -> Path:
+def _agent_path(
+    agent_name: str,
+    *,
+    memory_root: str | Path | None = None,
+) -> Path:
     """
     Return the Path to the personal memory file for a given agent.
 
     Args:
         agent_name: Internal agent name key (e.g., "haiku", "gpt4o_mini").
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         Path object pointing to data/memory/{agent_name}.json.
@@ -257,15 +276,15 @@ def _agent_path(agent_name: str) -> Path:
         Centralizing path construction here prevents typos from scattering
         across load/save callers. If the naming convention changes, fix it once.
     """
-    return MEMORY_DIR / f"{agent_name}.json"
+    return _resolve_memory_root(memory_root) / f"{agent_name}.json"
 
 
-def _shared_path() -> Path:
+def _shared_path(*, memory_root: str | Path | None = None) -> Path:
     """
     Return the Path to the shared consensus memory file.
 
     Args:
-        None.
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         Path object pointing to data/memory/shared.json.
@@ -274,10 +293,14 @@ def _shared_path() -> Path:
         Same rationale as _agent_path — one canonical location for the shared
         memory file. Separate from personal files so they don't collide.
     """
-    return MEMORY_DIR / "shared.json"
+    return _resolve_memory_root(memory_root) / "shared.json"
 
 
-def _migrate_legacy_file(agent_name: str) -> dict | None:
+def _migrate_legacy_file(
+    agent_name: str,
+    *,
+    memory_root: str | Path | None = None,
+) -> dict | None:
     """
     Convert an old-format personal memory file to the new structured schema.
 
@@ -286,6 +309,7 @@ def _migrate_legacy_file(agent_name: str) -> dict | None:
 
     Args:
         agent_name: Internal agent name key.
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         The migrated dict in the new schema, or None if no file exists.
@@ -296,7 +320,7 @@ def _migrate_legacy_file(agent_name: str) -> dict | None:
         wrap it in the new schema with session="legacy". This preserves
         continuity — agents still remember prior sessions after the upgrade.
     """
-    path = _agent_path(agent_name)
+    path = _agent_path(agent_name, memory_root=memory_root)
     if not path.exists():
         return None
 
@@ -335,12 +359,17 @@ def _migrate_legacy_file(agent_name: str) -> dict | None:
     return migrated
 
 
-def load_personal(agent_name: str) -> dict | None:
+def load_personal(
+    agent_name: str,
+    *,
+    memory_root: str | Path | None = None,
+) -> dict | None:
     """
     Load the full personal memory dict for a single agent.
 
     Args:
         agent_name: Internal agent name key.
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         The personal memory dict (with "session_count" and "reflections"),
@@ -353,20 +382,20 @@ def load_personal(agent_name: str) -> dict | None:
         separately. Migration is triggered here (on load) rather than at
         save time so existing files are upgraded transparently.
     """
-    path = _agent_path(agent_name)
+    path = _agent_path(agent_name, memory_root=memory_root)
     if not path.exists():
         return None
 
     # Attempt migration — returns new-format dict whether or not migration was needed
-    return _migrate_legacy_file(agent_name)
+    return _migrate_legacy_file(agent_name, memory_root=memory_root)
 
 
-def load_shared() -> dict | None:
+def load_shared(*, memory_root: str | Path | None = None) -> dict | None:
     """
     Load the shared consensus memory dict.
 
     Args:
-        None.
+        memory_root: Optional root replacing the interactive default.
 
     Returns:
         The shared memory dict (with "session_count" and "decisions"),
@@ -377,7 +406,7 @@ def load_shared() -> dict | None:
         These are rendered differently in the prompt — as settled facts
         that should not be re-debated.
     """
-    path = _shared_path()
+    path = _shared_path(memory_root=memory_root)
     if not path.exists():
         return None
 
@@ -389,6 +418,7 @@ def load_all(
     agent_names: list[str],
     *,
     recorder: RunBundleRecorder | None = None,
+    memory_root: str | Path | None = None,
 ) -> dict:
     """
     Load all memory (personal + shared) at session startup.
@@ -396,6 +426,7 @@ def load_all(
     Args:
         agent_names: List of agent name strings (e.g., ["haiku", "gpt4o_mini", "gemini_flash"]).
         recorder: Optional run recorder for load and migration provenance.
+        memory_root: Optional root for every startup memory read.
 
     Returns:
         Dict with two keys:
@@ -412,15 +443,16 @@ def load_all(
         individual reflections, contributions, and decisions for richer context.
     """
     # Create the memory directory if it doesn't exist yet (first run)
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    root = _resolve_memory_root(memory_root)
+    root.mkdir(parents=True, exist_ok=True)
 
     personal: dict[str, dict | None] = {}
     for name in agent_names:
         personal[name] = _observe_load(
             scope="personal",
             owner_id=name,
-            path=_agent_path(name),
-            load=lambda name=name: load_personal(name),
+            path=_agent_path(name, memory_root=root),
+            load=lambda name=name: load_personal(name, memory_root=root),
             recorder=recorder,
         )
 
@@ -428,8 +460,8 @@ def load_all(
         "personal": personal,
         "shared": _observe_load(
             scope="shared",
-            path=_shared_path(),
-            load=load_shared,
+            path=_shared_path(memory_root=root),
+            load=lambda: load_shared(memory_root=root),
             recorder=recorder,
         ),
     }
@@ -442,6 +474,7 @@ def save_personal(
     *,
     recorder: RunBundleRecorder | None = None,
     related_model_operation_ids: list[str] | None = None,
+    memory_root: str | Path | None = None,
 ) -> None:
     """
     Append a new session reflection to an agent's personal memory file.
@@ -453,6 +486,7 @@ def save_personal(
         session_count: The current session number to store.
         recorder: Optional run recorder for before and after state provenance.
         related_model_operation_ids: Calls that generated the written reflection.
+        memory_root: Optional root for this personal-memory write.
 
     Returns:
         None. Writes to disk.
@@ -463,8 +497,9 @@ def save_personal(
         and what questions remain open — this differentiation is what we expect
         to produce divergent agent perspectives over time.
     """
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    path = _agent_path(agent_name)
+    root = _resolve_memory_root(memory_root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = _agent_path(agent_name, memory_root=root)
     started = time.perf_counter()
 
     # Load existing data or start fresh
@@ -474,7 +509,7 @@ def save_personal(
             existing = json.load(f)
         # Handle legacy files that haven't been migrated yet
         if "reflections" not in existing:
-            migrated = _migrate_legacy_file(agent_name)
+            migrated = _migrate_legacy_file(agent_name, memory_root=root)
             existing = migrated if migrated else {"session_count": 0, "reflections": []}
 
     existing["session_count"] = session_count
@@ -543,6 +578,7 @@ def save_shared(
     *,
     recorder: RunBundleRecorder | None = None,
     related_model_operation_ids: list[str] | None = None,
+    memory_root: str | Path | None = None,
 ) -> None:
     """
     Append consensus decisions from this session to the shared memory file.
@@ -553,6 +589,7 @@ def save_shared(
         session_count: The current session number to store.
         recorder: Optional run recorder for before and after state provenance.
         related_model_operation_ids: Calls that generated or consolidated the decisions.
+        memory_root: Optional root for this shared-memory write.
 
     Returns:
         None. Writes to disk.
@@ -562,8 +599,9 @@ def save_shared(
         By appending per-session (not overwriting), agents see the full history
         of what was decided across all sessions, grouped chronologically.
     """
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    path = _shared_path()
+    root = _resolve_memory_root(memory_root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = _shared_path(memory_root=root)
     started = time.perf_counter()
 
     # Load existing shared data or start fresh
@@ -634,7 +672,13 @@ def save_shared(
 # Legacy compatibility — kept for Phase 1 code that still calls these
 # ---------------------------------------------------------------------------
 
-def save(agent_name: str, summary: str, session_count: int | None = None) -> None:
+def save(
+    agent_name: str,
+    summary: str,
+    session_count: int | None = None,
+    *,
+    memory_root: str | Path | None = None,
+) -> None:
     """
     Legacy save function — wraps the old flat-summary format into the new schema.
 
@@ -642,6 +686,7 @@ def save(agent_name: str, summary: str, session_count: int | None = None) -> Non
         agent_name: Internal agent name key.
         summary: The summary string to store.
         session_count: Optional session counter. If None, auto-increments.
+        memory_root: Optional root for this compatibility write.
 
     Returns:
         None. Writes to disk in the new structured format.
@@ -651,8 +696,9 @@ def save(agent_name: str, summary: str, session_count: int | None = None) -> Non
         The shutdown code in chat_room.py will be updated to call save_personal()
         directly, at which point this function can be removed.
     """
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    path = _agent_path(agent_name)
+    root = _resolve_memory_root(memory_root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = _agent_path(agent_name, memory_root=root)
 
     # Determine session count
     existing_count = 0
@@ -671,15 +717,20 @@ def save(agent_name: str, summary: str, session_count: int | None = None) -> Non
         "my_contributions": "Not tracked (legacy save).",
         "open_questions": [],
     }
-    save_personal(agent_name, reflection, new_count)
+    save_personal(agent_name, reflection, new_count, memory_root=root)
 
 
-def load(agent_name: str) -> str | None:
+def load(
+    agent_name: str,
+    *,
+    memory_root: str | Path | None = None,
+) -> str | None:
     """
     Legacy load function — returns a flat summary string for backward compatibility.
 
     Args:
         agent_name: Internal agent name key.
+        memory_root: Optional root for this compatibility read.
 
     Returns:
         Summary string from the most recent reflection, or None if no file exists.
@@ -688,7 +739,7 @@ def load(agent_name: str) -> str | None:
         Kept for backward compatibility. Returns the most recent reflection's
         summary, which is the closest equivalent to the old flat format.
     """
-    data = load_personal(agent_name)
+    data = load_personal(agent_name, memory_root=memory_root)
     if data is None:
         return None
 

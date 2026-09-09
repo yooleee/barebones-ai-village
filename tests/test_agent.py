@@ -18,12 +18,16 @@ from village.agent import (
     _parse_model_text,
     _parse_thinking_and_message,
     _parse_complete_vote,
+    _parse_candidate_control,
+    _parse_reuse_artifact_control,
+    CandidateControlAction,
     _collapse_consecutive_roles,
     _build_system_prompt,
     _gemini_usage_counts,
     ClaudeAgent,
     OpenAIAgent,
     GeminiAgent,
+    ToolBudgetExceededError,
 )
 from village.config import AgentConfig, Config, CostControls, Pricing
 
@@ -199,6 +203,82 @@ class TestParseCompleteVote:
         assert _parse_complete_vote("") is False
 
 
+class TestParseCandidateControl:
+    """Verify that artifact-bound controls are exact and attribution-safe."""
+
+    candidate_id = "6c717c23-7c56-4f27-ac8f-8d72e4d304ab"
+    artifact_hash = "a" * 64
+
+    def test_parses_exact_standalone_final_line(self):
+        """A final control with immutable identity should be accepted."""
+        parsed = _parse_candidate_control(
+            f"[APPROVE candidate={self.candidate_id} sha256={self.artifact_hash}]"
+        )
+        assert parsed is not None
+        assert parsed.action is CandidateControlAction.APPROVE
+        assert parsed.artifact_id == self.candidate_id
+        assert parsed.sha256 == self.artifact_hash
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "> [APPROVE candidate={candidate} sha256={digest}]",
+            "[APPROVE candidate={candidate} sha256={digest}] if tests pass",
+            "```text\n[APPROVE candidate={candidate} sha256={digest}]",
+            "I would use [APPROVE candidate={candidate} sha256={digest}]",
+            "Example control:\n[APPROVE candidate={candidate} sha256={digest}]",
+        ],
+    )
+    def test_rejects_quoted_conditional_simulated_and_prose_controls(self, message):
+        """Discussion or simulation of a control must not mutate approval state."""
+        rendered = message.format(
+            candidate=self.candidate_id, digest=self.artifact_hash
+        )
+        assert _parse_candidate_control(rendered) is None
+
+
+class TestParseReuseArtifactControl:
+    """Verify that source-bound reuse requests are exact and attribution-safe."""
+
+    reference = "prior-primary-deliverable"
+    artifact_id = "6c717c23-7c56-4f27-ac8f-8d72e4d304ab"
+    artifact_hash = "a" * 64
+
+    def test_parses_exact_whole_message_request(self):
+        """A complete logical and immutable source identity should be accepted."""
+        parsed = _parse_reuse_artifact_control(
+            f"[REUSE_ARTIFACT reference={self.reference} "
+            f"artifact={self.artifact_id} sha256={self.artifact_hash}]"
+        )
+
+        assert parsed is not None
+        assert parsed.logical_reference == self.reference
+        assert parsed.artifact_id == self.artifact_id
+        assert parsed.sha256 == self.artifact_hash
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "> [REUSE_ARTIFACT reference={reference} artifact={artifact} sha256={digest}]",
+            "[REUSE_ARTIFACT reference={reference} artifact={artifact} sha256={digest}] if valid",
+            "```text\n[REUSE_ARTIFACT reference={reference} artifact={artifact} sha256={digest}]",
+            "I suggest [REUSE_ARTIFACT reference={reference} artifact={artifact} sha256={digest}]",
+            "[REUSE_ARTIFACT reference=has spaces artifact={artifact} sha256={digest}]",
+        ],
+    )
+    def test_rejects_quoted_conditional_simulated_and_ambiguous_requests(
+        self, message
+    ):
+        """Mentioning or qualifying a reuse request must not copy source bytes."""
+        rendered = message.format(
+            reference=self.reference,
+            artifact=self.artifact_id,
+            digest=self.artifact_hash,
+        )
+
+        assert _parse_reuse_artifact_control(rendered) is None
+
+
 # ---------------------------------------------------------------------------
 # Tests for _collapse_consecutive_roles
 # ---------------------------------------------------------------------------
@@ -317,6 +397,136 @@ class TestBuildSystemPrompt:
         assert "[COMPLETE]" in prompt
         assert "on its own final line" in prompt
         assert "session to end early" in prompt
+
+    def test_authoritative_task_context_precedes_and_survives_memory_changes(self):
+        """Memory content must not rewrite or displace the shared task contract."""
+        task_context = (
+            "TASK CONTRACT (AUTHORITATIVE)\n"
+            "SEMANTIC: produce_new\n"
+            "Produce a new primary artifact."
+        )
+        first = _build_system_prompt(
+            persona="P",
+            goal="G",
+            task_context=task_context,
+            shared_memory={
+                "decisions": [{"session": 1, "goal": "old", "decision": "Reuse it."}]
+            },
+            thinking_enabled=False,
+        )
+        second = _build_system_prompt(
+            persona="P",
+            goal="G",
+            task_context=task_context,
+            shared_memory={
+                "decisions": [{"session": 1, "goal": "old", "decision": "It is done."}]
+            },
+            thinking_enabled=False,
+        )
+
+        assert task_context in first
+        assert task_context in second
+        assert first.index(task_context) < first.index("SHARED PROJECT MEMORY")
+        assert second.index(task_context) < second.index("SHARED PROJECT MEMORY")
+
+    def test_shutdown_prompt_omits_conversation_completion_controls(self):
+        """Memory maintenance must not accidentally vote to end a conversation."""
+        prompt = _build_system_prompt(
+            persona="P",
+            goal="Summarize the session.",
+            thinking_enabled=False,
+            include_completion=False,
+        )
+
+        assert "[COMPLETE]" not in prompt
+        assert "session to end early" not in prompt
+
+    @pytest.mark.parametrize("thinking_enabled", [False, True])
+    def test_formal_artifact_prompt_replaces_conversational_format(self, thinking_enabled):
+        instruction = "FORMAL TASK RESPONSE\nSubmit the required artifact now."
+        prompt = _build_system_prompt(
+            persona="P", goal="G", thinking_enabled=thinking_enabled,
+            task_context="TASK CONTRACT (AUTHORITATIVE)",
+            include_completion=False, response_instruction=instruction,
+        )
+
+        assert "Execute the authoritative task contract" in prompt
+        assert "All decisions must be made among the agents" not in prompt
+        assert "Write your message to the group directly" not in prompt
+        assert "FORMAT: Start your response with [THINKING]" not in prompt
+        assert "All agents must include [COMPLETE]" not in prompt
+        assert prompt.endswith(instruction)
+
+    def test_response_instruction_is_the_exact_final_prompt_section(self):
+        """A call-specific repair constraint must have final-position recency."""
+        ordinary = _build_system_prompt(
+            persona="P",
+            goal="G",
+            thinking_enabled=False,
+            include_completion=False,
+        )
+        instruction = (
+            "ARTIFACT SUBMISSION FEEDBACK (AUTHORITATIVE)\n"
+            "Resubmit the artifact as the entire response."
+        )
+
+        repaired = _build_system_prompt(
+            persona="P",
+            goal="G",
+            thinking_enabled=False,
+            include_completion=False,
+            response_instruction=instruction,
+        )
+
+        assert ordinary.endswith("Write your message to the group directly.")
+        assert repaired == f"{ordinary}\n\n{instruction}"
+        assert repaired.endswith(instruction)
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_response_instruction_is_measured_as_fixed_prompt_bytes(
+        self, mock_anthropic_cls
+    ):
+        """The budget gate must measure the same repair text sent for generation."""
+        agent = ClaudeAgent(_make_agent_config("haiku"), thinking_enabled=False)
+        history = [{"role": "user", "content": "Start"}]
+        task_context = "TASK CONTRACT (AUTHORITATIVE)\nSEMANTIC: produce_new"
+        instruction = "FINAL RESPONSE INSTRUCTION\nReturn only the envelope."
+
+        ordinary = agent.measure_context_bytes(
+            history,
+            "G",
+            task_context=task_context,
+            include_completion=False,
+        )
+        repaired = agent.measure_context_bytes(
+            history,
+            "G",
+            task_context=task_context,
+            include_completion=False,
+            response_instruction=instruction,
+        )
+
+        added_bytes = len(f"\n\n{instruction}".encode("utf-8"))
+        assert repaired.total_bytes == ordinary.total_bytes + added_bytes
+        assert (
+            repaired.fixed_instruction_bytes
+            == ordinary.fixed_instruction_bytes + added_bytes
+        )
+        assert repaired.task_context_bytes == ordinary.task_context_bytes
+        assert repaired.history_bytes == ordinary.history_bytes
+        assert repaired.memory_bytes == ordinary.memory_bytes
+
+    def test_prompt_template_hash_changes_with_builder_source(self):
+        """Template identity must expose source drift independently of its label."""
+        with patch.object(
+            agent_module.inspect,
+            "getsource",
+            side_effect=["def prompt(): return 'a'", "def prompt(): return 'b'"],
+        ):
+            first = agent_module.get_prompt_template_hash()
+            second = agent_module.get_prompt_template_hash()
+
+        assert first != second
 
     def test_agent_wrapper_uses_configured_memory_window(self):
         """Agent prompt assembly should honor the runtime memory-window setting."""
@@ -500,7 +710,34 @@ class TestClaudeAgent:
         assert call_kwargs["messages"] == history
 
     @patch("village.agent.anthropic.Anthropic")
-    def test_records_one_successful_provider_operation(self, mock_anthropic_cls):
+    def test_shutdown_generation_ignores_task_and_completion_controls(
+        self, mock_anthropic_cls
+    ):
+        """Provider shutdown calls should receive only maintenance instructions."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        mock_client.messages.create.return_value = self._make_mock_anthropic_response(
+            "[MESSAGE] summary", 10, 5
+        )
+        agent = ClaudeAgent(_make_agent_config(), thinking_enabled=False)
+
+        agent.generate(
+            history=[],
+            goal="Summarize this session.",
+            task_context="TASK CONTRACT (AUTHORITATIVE)\nSEMANTIC: produce_new",
+            purpose=ModelOperationPurpose.PERSONAL_SUMMARY,
+            response_instruction="THIS MUST NOT REACH SHUTDOWN",
+        )
+
+        system_prompt = mock_client.messages.create.call_args.kwargs["system"]
+        assert "TASK CONTRACT" not in system_prompt
+        assert "[COMPLETE]" not in system_prompt
+        assert "THIS MUST NOT REACH SHUTDOWN" not in system_prompt
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_records_one_successful_provider_operation(
+        self, mock_anthropic_cls, tmp_path
+    ):
         """A successful API call should emit start and finish records with usage."""
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
@@ -508,12 +745,14 @@ class TestClaudeAgent:
             "[MESSAGE] recorded", 20, 10
         )
         recorder = MagicMock()
+        memory_root = tmp_path / "isolated-memory"
         agent = ClaudeAgent(
             _make_agent_config("haiku"),
             thinking_enabled=False,
             recorder=recorder,
             cost_estimator=lambda _name, _input, _output: 0.00007,
-            usage_recorder=lambda _name, _input, _output: None,
+            usage_recorder=lambda _name, _input, _output, _purpose: None,
+            memory_root=memory_root,
         )
 
         result = agent.generate(
@@ -539,6 +778,7 @@ class TestClaudeAgent:
             },
             purpose=ModelOperationPurpose.CONVERSATION,
             retry_attempt=2,
+            response_instruction="FINAL REPAIR INSTRUCTION",
         )
 
         assert [item.args[0] for item in recorder.record_event.call_args_list] == [
@@ -549,6 +789,10 @@ class TestClaudeAgent:
         finished = recorder.record_event.call_args_list[1].args[1]
         assert started["purpose"] == "conversation"
         assert started["retry_attempt"] == 2
+        assert started["system_prompt"].endswith("FINAL REPAIR INSTRUCTION")
+        assert started["system_prompt_hash"] == agent_module.content_sha256(
+            started["system_prompt"]
+        )
         assert [
             item["content"] for item in started["memory_item_references"]
         ] == [
@@ -560,6 +804,12 @@ class TestClaudeAgent:
                 "my_contributions": "Prior contribution",
                 "open_questions": [],
             },
+        ]
+        assert [
+            item["path"] for item in started["memory_item_references"]
+        ] == [
+            str(memory_root / "shared.json"),
+            str(memory_root / "haiku.json"),
         ]
         assert finished["input_tokens"] == 20
         assert finished["output_tokens"] == 10
@@ -580,7 +830,7 @@ class TestClaudeAgent:
             thinking_enabled=False,
             recorder=recorder,
             cost_estimator=lambda _name, _input, _output: 0.0,
-            usage_recorder=lambda _name, _input, _output: None,
+            usage_recorder=lambda _name, _input, _output, _purpose: None,
         )
 
         with pytest.raises(RuntimeError, match="provider unavailable"):
@@ -607,7 +857,7 @@ class TestClaudeAgent:
             thinking_enabled=False,
             recorder=recorder,
             cost_estimator=lambda _name, _input, _output: 0.0,
-            usage_recorder=lambda _name, _input, _output: None,
+            usage_recorder=lambda _name, _input, _output, _purpose: None,
         )
 
         with pytest.raises(RecorderWriteError, match="disk unavailable"):
@@ -649,7 +899,7 @@ class TestOpenAIAgent:
             thinking_enabled=True,
             recorder=recorder,
             cost_estimator=lambda _name, _input, _output: 0.0001,
-            usage_recorder=lambda _name, _input, _output: None,
+            usage_recorder=lambda _name, _input, _output, _purpose: None,
         )
         result = agent.generate(history=[], goal="Test goal.")
 
@@ -836,9 +1086,42 @@ class TestClaudeAgentToolUse:
         assert len(result.model_operation_ids) == 2
         assert result.usage_accounted is True
         assert usage_recorder.call_args_list == [
-            call("haiku", 10, 5),
-            call("haiku", 20, 8),
+            call("haiku", 10, 5, ModelOperationPurpose.CONVERSATION),
+            call("haiku", 20, 8, ModelOperationPurpose.TOOL_FOLLOWUP),
         ]
+
+    @patch("village.agent.anthropic.Anthropic")
+    def test_tool_gate_blocks_execution_before_external_tool_call(
+        self, mock_anthropic_cls
+    ):
+        """An exhausted formal tool bucket must stop at the tool boundary."""
+        mock_client = MagicMock()
+        mock_anthropic_cls.return_value = mock_client
+        tool_use_block = MagicMock()
+        tool_use_block.type = "tool_use"
+        tool_use_block.id = "tool-123"
+        tool_use_block.name = "web_search"
+        tool_use_block.input = {"query": "raven memory"}
+        response = MagicMock(stop_reason="tool_use", content=[tool_use_block])
+        response.usage.input_tokens = 10
+        response.usage.output_tokens = 5
+        mock_client.messages.create.return_value = response
+        agent = ClaudeAgent(
+            _make_agent_config("haiku"),
+            thinking_enabled=False,
+            web_search_enabled=True,
+            tool_budget_gate=lambda: False,
+        )
+
+        with (
+            patch("village.tools._execute_tool") as execute,
+            patch("village.display.show_tool_use"),
+            pytest.raises(ToolBudgetExceededError, match="Tool budget exhausted"),
+        ):
+            agent.generate(history=[], goal="Research.")
+
+        execute.assert_not_called()
+        assert mock_client.messages.create.call_count == 1
 
     @patch("village.agent.anthropic.Anthropic")
     def test_no_tool_call_skips_followup(self, mock_anthropic_cls):
@@ -1014,7 +1297,7 @@ class TestGeminiAgentToolUse:
             web_search_enabled=True,
             recorder=recorder,
             cost_estimator=lambda _name, _input, _output: 0.0001,
-            usage_recorder=lambda _name, _input, _output: None,
+            usage_recorder=lambda _name, _input, _output, _purpose: None,
         )
         result = agent.generate(history=[], goal="Test.")
 
@@ -1064,7 +1347,12 @@ class TestGeminiAgentToolUse:
         assert finished.args[1]["response_format"] == "malformed"
         assert finished.args[1]["input_tokens"] == 120
         assert finished.args[1]["output_tokens"] == 1024
-        usage_recorder.assert_called_once_with("gemini_flash", 120, 1024)
+        usage_recorder.assert_called_once_with(
+            "gemini_flash",
+            120,
+            1024,
+            ModelOperationPurpose.CONVERSATION,
+        )
 
 
 # ---------------------------------------------------------------------------

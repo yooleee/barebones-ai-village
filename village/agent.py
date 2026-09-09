@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -34,7 +36,11 @@ from village.memory import select_context_references
 
 
 CostEstimator = Callable[[str, int, int], float]
-UsageRecorder = Callable[[str, int, int], None]
+UsageRecorder = Callable[[str, int, int, ModelOperationPurpose], None]
+ToolBudgetGate = Callable[[], bool]
+ToolUsageRecorder = Callable[[int], None]
+ModelBudgetGate = Callable[[str, ModelOperationPurpose], bool]
+ContextBudgetGate = Callable[[int, int], bool]
 TOOL_RESULT_RECORD_LIMIT = 8_000
 
 
@@ -52,6 +58,22 @@ class ResponseFormat(str, Enum):
     PLAIN = "plain"
     RECOVERED = "recovered"
     MALFORMED = "malformed"
+
+
+class BudgetGateError(RuntimeError):
+    """Base class for a deterministic pre-operation budget rejection."""
+
+
+class ToolBudgetExceededError(BudgetGateError):
+    """Report that a formal run has no remaining tool allowance."""
+
+
+class ModelBudgetExceededError(BudgetGateError):
+    """Report that a model purpose bucket is exhausted before a provider call."""
+
+
+class ContextBudgetExceededError(BudgetGateError):
+    """Report that a tool follow-up would exceed its model-visible byte cap."""
 
 
 @dataclass(frozen=True)
@@ -105,8 +127,47 @@ class AgentResponse:
         return self.input_tokens + self.output_tokens
 
 
+class CandidateControlAction(str, Enum):
+    """Name the only two state changes an agent may make to its approval."""
+
+    APPROVE = "approve"
+    WITHDRAW = "withdraw"
+
+
+@dataclass(frozen=True)
+class CandidateControl:
+    """Hold one unambiguous artifact-bound control parsed from an agent message."""
+
+    action: CandidateControlAction
+    artifact_id: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ReuseArtifactControl:
+    """Hold one exact source-bound reuse request parsed from an agent message."""
+
+    logical_reference: str
+    artifact_id: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ContextByteUsage:
+    """Measure model-visible prompt components in deterministic UTF-8 bytes."""
+
+    total_bytes: int
+    fixed_instruction_bytes: int
+    task_context_bytes: int
+    history_bytes: int
+    memory_bytes: int
+
 _OPENING_MARKER_RE = re.compile(r"\[\s*(THINKING|MESSAGE)\s*\](?:\s*:)?", re.IGNORECASE)
 _CLOSING_MARKER_RE = re.compile(r"\[\s*/\s*(THINKING|MESSAGE)\s*\]", re.IGNORECASE)
+_CONTROL_UUID_PATTERN = (
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
+    r"[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+)
 
 
 def _clean_section(text: str) -> str:
@@ -268,6 +329,69 @@ def _parse_complete_vote(message: str) -> bool:
     )
 
 
+def _parse_candidate_control(message: str) -> CandidateControl | None:
+    """Parse one exact whole-message candidate approval or withdrawal control.
+
+    Args:
+        message: Post-parsed agent message committed to shared history.
+
+    Returns:
+        The attributed control, or None for prose, quotes, conditions, and code blocks.
+
+    Why:
+        Artifact completion must bind the generating agent to immutable runtime
+        identity. A strict whole-message grammar avoids treating examples or
+        discussion of the protocol as an approval.
+    """
+    lines = [line for line in message.strip().splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    final_line = lines[0].strip()
+    match = re.fullmatch(
+        rf"\[(APPROVE|WITHDRAW) candidate=({_CONTROL_UUID_PATTERN}) "
+        r"sha256=([0-9a-f]{64})\]",
+        final_line,
+    )
+    if match is None:
+        return None
+    return CandidateControl(
+        action=CandidateControlAction(match.group(1).lower()),
+        artifact_id=match.group(2),
+        sha256=match.group(3),
+    )
+
+
+def _parse_reuse_artifact_control(message: str) -> ReuseArtifactControl | None:
+    """Parse one exact whole-message request to reuse a bound source artifact.
+
+    Args:
+        message: Post-parsed agent message committed to shared history.
+
+    Returns:
+        The source-bound request, or None for prose, quoting, or ambiguous syntax.
+
+    Why:
+        Exact reuse is a runtime byte-copy operation rather than model generation.
+        Requiring a logical slot, artifact UUID, and hash attributes that decision
+        to one agent without allowing a loose mention to trigger state changes.
+    """
+    lines = [line for line in message.strip().splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    match = re.fullmatch(
+        rf"\[REUSE_ARTIFACT reference=([^\s\[\]]+) "
+        rf"artifact=({_CONTROL_UUID_PATTERN}) sha256=([0-9a-f]{{64}})\]",
+        lines[0].strip(),
+    )
+    if match is None:
+        return None
+    return ReuseArtifactControl(
+        logical_reference=match.group(1),
+        artifact_id=match.group(2),
+        sha256=match.group(3),
+    )
+
+
 def _collapse_consecutive_roles(history: list[dict]) -> list[dict]:
     """
     Merge consecutive messages with the same role into a single message.
@@ -378,6 +502,9 @@ def _build_system_prompt(
     user_input_enabled: bool = True,
     memory_history_window: int = 3,
     web_search_enabled: bool = False,
+    task_context: str | None = None,
+    include_completion: bool = True,
+    response_instruction: str | None = None,
 ) -> str:
     """
     Assemble the per-turn system prompt from its components.
@@ -392,6 +519,10 @@ def _build_system_prompt(
                             False, the prompt tells agents no user is present so they
                             stop addressing or waiting for one.
         memory_history_window: Max past sessions to render in memory section.
+        task_context: Pre-rendered authoritative task contract shared by all agents.
+        include_completion: Whether conversation completion controls belong in this call.
+        response_instruction: Optional call-specific response constraint that must be
+                              the final system-prompt instruction.
 
     Returns:
         A single string to pass as the system prompt for this turn.
@@ -399,13 +530,14 @@ def _build_system_prompt(
     Why:
         Keeping system prompt assembly in one place (rather than duplicating it
         across three subclasses) is DRY. The structure follows:
-        PERSONA → GOAL → MEMORY → USER ROLE → COMPLETION → FORMAT.
+        PERSONA → GOAL → MEMORY → USER ROLE → COMPLETION → FORMAT
+        → CALL-SPECIFIC RESPONSE INSTRUCTION.
 
-        FORMAT is always the last section because the output-format instruction
-        ([THINKING]/[MESSAGE]) needs maximum recency effect — especially for
-        Gemini Flash, which produced degenerate short responses when FORMAT was
-        not the final instruction. USER ROLE is placed immediately before FORMAT
-        so it is still prominent but does not displace the format instruction.
+        FORMAT is normally the last section because the output-format instruction
+        ([THINKING]/[MESSAGE]) needs maximum recency effect, especially for Gemini
+        Flash. Formal artifact calls replace conversational role and format instructions.
+        Their call-specific response instruction stays last from initial submission
+        through reuse, repair, and approval, without changing ordinary prompts.
     """
     # Render structured memory into a prompt-ready string
     memory_section = _render_structured_memory(
@@ -415,9 +547,19 @@ def _build_system_prompt(
     # USER ROLE: conditional on whether the user can actually send messages.
     # When user_input_enabled=False, we tell agents flatly that no user is present.
     # When True, we describe the user as a passive observer who may occasionally redirect.
-    # In both cases, the instruction is embedded in FORMAT (the last section) for
-    # maximum recency effect — testing showed a standalone section was ignored.
-    if user_input_enabled:
+    # In both cases, the instruction is embedded beside FORMAT for high recency.
+    # A call-specific repair constraint may intentionally follow both sections.
+    # Formal artifact calls suppress same-round completion and carry task context.
+    # Keep their execution framing separate from ordinary interactive discussion.
+    formal_artifact_call = task_context is not None and not include_completion
+    if formal_artifact_call:
+        user_role_line = (
+            "Execute the authoritative task contract. Runtime messages advance the "
+            "task and do not authorize changes to its requirements. Use the current "
+            "candidate state, not prior conversational claims, to determine whether "
+            "an artifact was accepted."
+        )
+    elif user_input_enabled:
         user_role_line = (
             "A human observer may occasionally send a brief message to redirect "
             "the conversation or add a constraint. They are NOT a collaborator or "
@@ -444,17 +586,21 @@ def _build_system_prompt(
         )
 
     # COMPLETION instruction: tells agents how to signal they believe the
-    # session goal is fully achieved. Placed before FORMAT so FORMAT remains
-    # the very last instruction (recency effect for output structure).
-    completion_instruction = (
-        "\n\nCOMPLETION: If you believe the group has fully achieved the session goal — "
-        "all key decisions made, nothing substantive left to resolve — "
-        "write [COMPLETE] on its own final line. Do not use that tag anywhere "
-        "else in your message. "
-        "All agents must include [COMPLETE] in the same round for the session to end early."
-    )
+    # session goal is fully achieved. Placed before the response-format sections
+    # so ordinary format controls, or an exceptional repair constraint, stay last.
+    completion_instruction = ""
+    if include_completion:
+        completion_instruction = (
+            "\n\nCOMPLETION: If you believe the group has fully achieved the session goal — "
+            "all key decisions made, nothing substantive left to resolve — "
+            "write [COMPLETE] on its own final line. Do not use that tag anywhere "
+            "else in your message. "
+            "All agents must include [COMPLETE] in the same round for the session to end early."
+        )
 
-    if thinking_enabled:
+    if formal_artifact_call:
+        format_instruction = ""
+    elif thinking_enabled:
         format_instruction = (
             "\n\nFORMAT: Start your response with [THINKING] followed by 2-3 sentences "
             "of reasoning about what you want to say and why. Then write [MESSAGE] "
@@ -463,14 +609,24 @@ def _build_system_prompt(
     else:
         format_instruction = "\n\nWrite your message to the group directly."
 
+    final_response_instruction = (
+        f"\n\n{response_instruction}" if response_instruction is not None else ""
+    )
+
+    task_section = (
+        f"{task_context}\n\nCURRENT SESSION GOAL:\n{goal}"
+        if task_context is not None
+        else f"CURRENT GOAL:\n{goal}"
+    )
     return (
         f"PERSONA:\n{persona}\n\n"
-        f"CURRENT GOAL:\n{goal}\n\n"
+        f"{task_section}\n\n"
         f"{memory_section}\n\n"
         f"{user_role_line}"
         f"{web_search_instruction}"
         f"{completion_instruction}"
         f"{format_instruction}"
+        f"{final_response_instruction}"
     )
 
 
@@ -501,6 +657,7 @@ class Agent(ABC):
         recorder: Optional durable event sink for provider and tool operations.
         cost_estimator: Authoritative per-operation price calculator.
         usage_recorder: Authoritative per-operation token accounting callback.
+        memory_root: Optional root used in provider-operation memory provenance.
 
     Why:
         The abstract base enforces that every concrete subclass implements
@@ -518,12 +675,18 @@ class Agent(ABC):
         recorder: RunBundleRecorder | None = None,
         cost_estimator: CostEstimator | None = None,
         usage_recorder: UsageRecorder | None = None,
+        tool_budget_gate: ToolBudgetGate | None = None,
+        tool_usage_recorder: ToolUsageRecorder | None = None,
+        model_budget_gate: ModelBudgetGate | None = None,
+        context_budget_gate: ContextBudgetGate | None = None,
+        memory_root: str | Path | None = None,
     ) -> None:
         self.config = config
         self.thinking_enabled = thinking_enabled
         self.user_input_enabled = user_input_enabled
         self.web_search_enabled = web_search_enabled
         self.memory_history_window = memory_history_window
+        self._memory_root = Path(memory_root) if memory_root is not None else None
         if recorder is not None and cost_estimator is None:
             raise ValueError("A recorded agent requires a cost estimator.")
         if recorder is not None and usage_recorder is None:
@@ -531,6 +694,11 @@ class Agent(ABC):
         self._recorder = recorder
         self._cost_estimator = cost_estimator
         self._usage_recorder = usage_recorder
+        self._tool_budget_gate = tool_budget_gate
+        self._tool_usage_recorder = tool_usage_recorder
+        self._model_budget_gate = model_budget_gate
+        self._context_budget_gate = context_budget_gate
+        self._operation_purposes: dict[str, ModelOperationPurpose] = {}
         # Expose frequently accessed fields directly to avoid config.config.name chains
         self.name = config.name
         self.display_name = config.display_name
@@ -565,6 +733,29 @@ class Agent(ABC):
             boundary that prevents unrecorded paid calls.
         """
         operation_id = str(uuid4())
+        if (
+            self._model_budget_gate is not None
+            and not self._model_budget_gate(self.name, purpose)
+        ):
+            raise ModelBudgetExceededError(
+                f"{purpose.value} budget exhausted before provider call."
+            )
+        if self._context_budget_gate is not None and parent_operation_id is not None:
+            history_bytes = len(
+                json.dumps(
+                    input_messages,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                ).encode("utf-8")
+            )
+            total_bytes = len(system_prompt.encode("utf-8")) + history_bytes
+            if not self._context_budget_gate(total_bytes, 0):
+                raise ContextBudgetExceededError(
+                    "Tool follow-up context exceeds the formal byte budget."
+                )
+        self._operation_purposes[operation_id] = purpose
         if self._recorder is not None:
             tools = (
                 [
@@ -610,6 +801,7 @@ class Agent(ABC):
         try:
             return call()
         except Exception as exc:
+            self._operation_purposes.pop(operation_id, None)
             if self._recorder is not None:
                 self._recorder.record_event(
                     EventType.MODEL_OPERATION_FAILED,
@@ -651,6 +843,9 @@ class Agent(ABC):
             Per-call usage must be persisted before ChatRoom aggregates the
             response for its existing accounting path.
         """
+        purpose = self._operation_purposes.pop(
+            operation_id, ModelOperationPurpose.CONVERSATION
+        )
         if self._recorder is None and self._usage_recorder is None:
             return
         estimated_cost = (
@@ -684,7 +879,9 @@ class Agent(ABC):
         # The provider call has already happened. Account for its real usage even
         # when persisting the terminal event failed, then preserve that failure.
         if self._usage_recorder is not None:
-            self._usage_recorder(self.name, input_tokens, output_tokens)
+            self._usage_recorder(
+                self.name, input_tokens, output_tokens, purpose
+            )
         if recording_error is not None:
             raise recording_error
 
@@ -711,6 +908,8 @@ class Agent(ABC):
             The model needs the full local result, while the durable event uses
             a bounded excerpt plus a full-result hash to control record growth.
         """
+        if self._tool_budget_gate is not None and not self._tool_budget_gate():
+            raise ToolBudgetExceededError("Tool budget exhausted before execution.")
         operation_id = str(uuid4())
         if self._recorder is not None:
             self._recorder.record_event(
@@ -740,6 +939,8 @@ class Agent(ABC):
                     operation_id=operation_id,
                 )
             raise
+        if self._tool_usage_recorder is not None:
+            self._tool_usage_recorder(len(result.encode("utf-8")))
         if self._recorder is not None:
             self._recorder.record_event(
                 EventType.TOOL_OPERATION_FINISHED,
@@ -763,8 +964,11 @@ class Agent(ABC):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        task_context: str | None = None,
         purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
         retry_attempt: int = 1,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
     ) -> AgentResponse:
         """
         Generate a response given the current conversation history and context.
@@ -775,8 +979,10 @@ class Agent(ABC):
             goal: Current user-set goal string.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            task_context: Authoritative context for conversation calls, or None.
             purpose: Lifecycle reason for the provider call.
             retry_attempt: One-based attempt number for the logical operation.
+            response_instruction: Optional final-position response constraint.
 
         Returns:
             AgentResponse with thinking, message, token counts, and model ID.
@@ -788,6 +994,9 @@ class Agent(ABC):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        task_context: str | None = None,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
     ) -> str:
         """
         Convenience wrapper — builds the system prompt using this agent's persona.
@@ -796,6 +1005,9 @@ class Agent(ABC):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            task_context: Authoritative task contract for a conversation call.
+            include_completion: Whether to include conversation stopping controls.
+            response_instruction: Optional final-position response constraint.
 
         Returns:
             Assembled system prompt string.
@@ -812,6 +1024,84 @@ class Agent(ABC):
             user_input_enabled=self.user_input_enabled,
             web_search_enabled=self.web_search_enabled,
             memory_history_window=self.memory_history_window,
+            task_context=task_context,
+            include_completion=include_completion,
+            response_instruction=response_instruction,
+        )
+
+    def measure_context_bytes(
+        self,
+        history: list[dict],
+        goal: str,
+        personal_memory: dict | None = None,
+        shared_memory: dict | None = None,
+        task_context: str | None = None,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
+    ) -> ContextByteUsage:
+        """Measure prompt components using deterministic UTF-8 byte lengths.
+
+        Args:
+            history: Shared application-level messages sent to the provider adapter.
+            goal: Current task goal rendered into fixed instructions.
+            personal_memory: Optional structured memory for this agent.
+            shared_memory: Optional structured group memory.
+            task_context: Optional authoritative formal-task context.
+            include_completion: Whether legacy completion instructions are rendered.
+            response_instruction: Optional final-position response constraint.
+
+        Returns:
+            Component and total byte counts for the provider-neutral budget gate.
+
+        Why:
+            Providers tokenize differently. Canonical bytes give matched conditions a
+            deterministic pre-call constraint while billed tokens remain authoritative.
+        """
+        system_prompt = self.build_system_prompt(
+            goal,
+            personal_memory,
+            shared_memory,
+            task_context=task_context,
+            include_completion=include_completion,
+            response_instruction=response_instruction,
+        )
+        history_bytes = len(
+            json.dumps(
+                history,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        task_bytes = len((task_context or "").encode("utf-8"))
+        memory_references = select_context_references(
+            self.name,
+            personal_memory,
+            shared_memory,
+            window=self.memory_history_window,
+            memory_root=self._memory_root,
+        )
+        memory_bytes = (
+            len(
+                json.dumps(
+                    memory_references,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+            if memory_references
+            else 0
+        )
+        total_bytes = len(system_prompt.encode("utf-8")) + history_bytes
+        return ContextByteUsage(
+            total_bytes=total_bytes,
+            fixed_instruction_bytes=max(
+                0, total_bytes - history_bytes - task_bytes - memory_bytes
+            ),
+            task_context_bytes=task_bytes,
+            history_bytes=history_bytes,
+            memory_bytes=memory_bytes,
         )
 
 
@@ -839,6 +1129,11 @@ class ClaudeAgent(Agent):
         recorder: RunBundleRecorder | None = None,
         cost_estimator: CostEstimator | None = None,
         usage_recorder: UsageRecorder | None = None,
+        tool_budget_gate: ToolBudgetGate | None = None,
+        tool_usage_recorder: ToolUsageRecorder | None = None,
+        model_budget_gate: ModelBudgetGate | None = None,
+        context_budget_gate: ContextBudgetGate | None = None,
+        memory_root: str | Path | None = None,
     ) -> None:
         super().__init__(
             config,
@@ -849,6 +1144,11 @@ class ClaudeAgent(Agent):
             recorder,
             cost_estimator,
             usage_recorder,
+            tool_budget_gate,
+            tool_usage_recorder,
+            model_budget_gate,
+            context_budget_gate,
+            memory_root,
         )
         # anthropic.Anthropic() reads ANTHROPIC_API_KEY from the environment automatically
         self._client = anthropic.Anthropic()
@@ -859,8 +1159,11 @@ class ClaudeAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        task_context: str | None = None,
         purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
         retry_attempt: int = 1,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
     ) -> AgentResponse:
         """
         Call the Anthropic Messages API and return a standardized AgentResponse.
@@ -874,8 +1177,10 @@ class ClaudeAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            task_context: Authoritative context used only for conversation calls.
             purpose: Lifecycle reason for the provider call.
             retry_attempt: One-based attempt number for the logical operation.
+            response_instruction: Optional final-position response constraint.
 
         Returns:
             AgentResponse parsed from the Anthropic API response.
@@ -887,12 +1192,21 @@ class ClaudeAgent(Agent):
         """
         from village.tools import ANTHROPIC_TOOLS, _execute_tool
 
-        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        is_conversation = purpose is ModelOperationPurpose.CONVERSATION
+        system_prompt = self.build_system_prompt(
+            goal,
+            personal_memory,
+            shared_memory,
+            task_context=task_context if is_conversation else None,
+            include_completion=is_conversation and include_completion,
+            response_instruction=response_instruction if is_conversation else None,
+        )
         memory_references = select_context_references(
             self.name,
             personal_memory,
             shared_memory,
             window=self.memory_history_window,
+            memory_root=self._memory_root,
         )
 
         # Only pass tools when feature is enabled — invisible otherwise
@@ -1073,6 +1387,11 @@ class OpenAIAgent(Agent):
         recorder: RunBundleRecorder | None = None,
         cost_estimator: CostEstimator | None = None,
         usage_recorder: UsageRecorder | None = None,
+        tool_budget_gate: ToolBudgetGate | None = None,
+        tool_usage_recorder: ToolUsageRecorder | None = None,
+        model_budget_gate: ModelBudgetGate | None = None,
+        context_budget_gate: ContextBudgetGate | None = None,
+        memory_root: str | Path | None = None,
     ) -> None:
         super().__init__(
             config,
@@ -1083,6 +1402,11 @@ class OpenAIAgent(Agent):
             recorder,
             cost_estimator,
             usage_recorder,
+            tool_budget_gate,
+            tool_usage_recorder,
+            model_budget_gate,
+            context_budget_gate,
+            memory_root,
         )
         # openai.OpenAI() reads OPENAI_API_KEY from the environment automatically
         self._client = openai.OpenAI()
@@ -1093,8 +1417,11 @@ class OpenAIAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        task_context: str | None = None,
         purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
         retry_attempt: int = 1,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
     ) -> AgentResponse:
         """
         Call the OpenAI Chat Completions API and return a standardized AgentResponse.
@@ -1108,8 +1435,10 @@ class OpenAIAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            task_context: Authoritative context used only for conversation calls.
             purpose: Lifecycle reason for the provider call.
             retry_attempt: One-based attempt number for the logical operation.
+            response_instruction: Optional final-position response constraint.
 
         Returns:
             AgentResponse parsed from the OpenAI API response.
@@ -1123,12 +1452,21 @@ class OpenAIAgent(Agent):
         import json as _json
         from village.tools import OPENAI_TOOLS, _execute_tool
 
-        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        is_conversation = purpose is ModelOperationPurpose.CONVERSATION
+        system_prompt = self.build_system_prompt(
+            goal,
+            personal_memory,
+            shared_memory,
+            task_context=task_context if is_conversation else None,
+            include_completion=is_conversation and include_completion,
+            response_instruction=response_instruction if is_conversation else None,
+        )
         memory_references = select_context_references(
             self.name,
             personal_memory,
             shared_memory,
             window=self.memory_history_window,
+            memory_root=self._memory_root,
         )
 
         # Prepend system message; don't mutate the original history list
@@ -1384,6 +1722,11 @@ class GeminiAgent(Agent):
         recorder: RunBundleRecorder | None = None,
         cost_estimator: CostEstimator | None = None,
         usage_recorder: UsageRecorder | None = None,
+        tool_budget_gate: ToolBudgetGate | None = None,
+        tool_usage_recorder: ToolUsageRecorder | None = None,
+        model_budget_gate: ModelBudgetGate | None = None,
+        context_budget_gate: ContextBudgetGate | None = None,
+        memory_root: str | Path | None = None,
     ) -> None:
         super().__init__(
             config,
@@ -1394,6 +1737,11 @@ class GeminiAgent(Agent):
             recorder,
             cost_estimator,
             usage_recorder,
+            tool_budget_gate,
+            tool_usage_recorder,
+            model_budget_gate,
+            context_budget_gate,
+            memory_root,
         )
         # google-genai SDK uses a Client object (unlike the old genai.configure() global).
         # The Client reads GOOGLE_API_KEY from the environment automatically.
@@ -1405,8 +1753,11 @@ class GeminiAgent(Agent):
         goal: str,
         personal_memory: dict | None = None,
         shared_memory: dict | None = None,
+        task_context: str | None = None,
         purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
         retry_attempt: int = 1,
+        include_completion: bool = True,
+        response_instruction: str | None = None,
     ) -> AgentResponse:
         """
         Call the Google Generative AI API and return a standardized AgentResponse.
@@ -1421,8 +1772,10 @@ class GeminiAgent(Agent):
             goal: Current session goal.
             personal_memory: Agent's structured personal memory dict, or None.
             shared_memory: Shared consensus memory dict, or None.
+            task_context: Authoritative context used only for conversation calls.
             purpose: Lifecycle reason for the provider call.
             retry_attempt: One-based attempt number for the logical operation.
+            response_instruction: Optional final-position response constraint.
 
         Returns:
             AgentResponse parsed from the Gemini API response.
@@ -1435,12 +1788,21 @@ class GeminiAgent(Agent):
         """
         from village.tools import _execute_tool
 
-        system_prompt = self.build_system_prompt(goal, personal_memory, shared_memory)
+        is_conversation = purpose is ModelOperationPurpose.CONVERSATION
+        system_prompt = self.build_system_prompt(
+            goal,
+            personal_memory,
+            shared_memory,
+            task_context=task_context if is_conversation else None,
+            include_completion=is_conversation and include_completion,
+            response_instruction=response_instruction if is_conversation else None,
+        )
         memory_references = select_context_references(
             self.name,
             personal_memory,
             shared_memory,
             window=self.memory_history_window,
+            memory_root=self._memory_root,
         )
 
         # Gemini enforces strict role alternation (user/model must alternate).
@@ -1686,6 +2048,11 @@ def build_agents(
     recorder: RunBundleRecorder | None = None,
     cost_estimator: CostEstimator | None = None,
     usage_recorder: UsageRecorder | None = None,
+    tool_budget_gate: ToolBudgetGate | None = None,
+    tool_usage_recorder: ToolUsageRecorder | None = None,
+    model_budget_gate: ModelBudgetGate | None = None,
+    context_budget_gate: ContextBudgetGate | None = None,
+    memory_root: str | Path | None = None,
 ) -> list[Agent]:
     """
     Construct the enabled provider agents in configuration order.
@@ -1695,6 +2062,11 @@ def build_agents(
         recorder: Optional durable sink created before provider construction.
         cost_estimator: CostController callback for per-operation prices.
         usage_recorder: CostController callback for per-operation token totals.
+        tool_budget_gate: Callback enforcing the session's tool-call budget.
+        tool_usage_recorder: Callback recording tool usage against that budget.
+        model_budget_gate: Callback enforcing purpose-specific model budgets.
+        context_budget_gate: Callback enforcing deterministic context byte limits.
+        memory_root: Optional root used in provider-operation memory provenance.
 
     Returns:
         Enabled Agent instances in YAML declaration order, which defines turn order.
@@ -1728,6 +2100,12 @@ def build_agents(
             adapter_kwargs["recorder"] = recorder
             adapter_kwargs["cost_estimator"] = cost_estimator
             adapter_kwargs["usage_recorder"] = usage_recorder
+            adapter_kwargs["tool_budget_gate"] = tool_budget_gate
+            adapter_kwargs["tool_usage_recorder"] = tool_usage_recorder
+            adapter_kwargs["model_budget_gate"] = model_budget_gate
+            adapter_kwargs["context_budget_gate"] = context_budget_gate
+        if memory_root is not None:
+            adapter_kwargs["memory_root"] = memory_root
         agents.append(adapter(agent_config, **adapter_kwargs))
 
     if not agents:

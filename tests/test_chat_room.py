@@ -8,19 +8,32 @@
 
 import json
 import pytest
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, call
 
+from experiment.artifacts import capture_canonical_json_submission
 from experiment.inspection import InspectionStatus, inspect_run_bundle
+from experiment.protocol import BudgetPlan
 from experiment.recorder import RecorderWriteError, RunBundleRecorder
 from experiment.schema import (
+    ArtifactDisposition,
+    ArtifactRole,
+    BudgetPurpose,
     EventRecord,
     EventType,
+    LifecycleSummary,
     ModelOperationPurpose,
+    ResolvedArtifactBinding,
     RunManifest,
     RunState,
     ShutdownStage,
     ShutdownStageStatus,
+    TaskSemantic,
+    render_task_context,
+    task_context_sha256,
     TerminationReason as ExperimentTerminationReason,
 )
 from main import _build_run_manifest
@@ -98,12 +111,101 @@ def _make_mock_agent(name: str, message: str = "Hello group.") -> MagicMock:
     return agent
 
 
+def _artifact_manifest(config: Config) -> RunManifest:
+    """Build a produce-new manifest with the initial canonical JSON contract."""
+    config.agents["haiku"].provider = "anthropic"
+    config.agents["gpt4o_mini"].provider = "openai"
+    config.agents["gemini_flash"].provider = "google"
+    base = _build_run_manifest(config, "Maintain the spec.")
+    task = replace(
+        base.task,
+        primary_artifact_role="primary_deliverable",
+        expected_artifact_roles=["primary_deliverable"],
+        artifact_media_type="application/json",
+        artifact_serialization_version="canonical-json-1",
+        resolved_prior_artifacts=None,
+        context_hash=None,
+    )
+    context = render_task_context(base.identity, task, {})
+    task = replace(
+        task,
+        resolved_prior_artifacts={},
+        context_hash=task_context_sha256(context),
+    )
+    return replace(base, task=task)
+
+
+def _reuse_manifest(config: Config, source, content: str) -> RunManifest:
+    """Build a reuse task bound to one finalized predecessor artifact."""
+    base = _artifact_manifest(config)
+    logical_reference = "prior-primary-deliverable"
+    binding = ResolvedArtifactBinding(
+        logical_reference=logical_reference,
+        source_run_id=source.run_id,
+        source_task_instance_id=source.task_instance_id,
+        source_artifact_id=source.artifact_id,
+        artifact_role=source.role,
+        sha256=source.sha256,
+        media_type=source.media_type,
+        serialization_version=source.serialization_version,
+    )
+    task = replace(
+        base.task,
+        semantic=TaskSemantic.REUSE_IF_VALID,
+        prior_references=[logical_reference],
+        prior_reference_hashes={logical_reference: source.sha256},
+        prior_artifact_bindings=[binding],
+        resolved_prior_artifacts=None,
+        context_hash=None,
+    )
+    rendered = render_task_context(
+        base.identity,
+        task,
+        {logical_reference: content},
+    )
+    return replace(
+        base,
+        task=replace(
+            task,
+            resolved_prior_artifacts={logical_reference: content},
+            context_hash=task_context_sha256(rendered),
+        ),
+    )
+
+
+def _finalize_source_recorder(recorder: RunBundleRecorder) -> None:
+    """Finalize a source bundle whose test manifest requests no shutdown work."""
+    finished_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    recorder.record_event(
+        EventType.RUN_FINISHED,
+        {
+            "termination_reason": "consensus",
+            "completed_rounds": 1,
+            "final_goal": recorder.manifest.task.prompt,
+        },
+        timestamp=finished_at,
+    )
+    recorder.finalize(
+        LifecycleSummary(
+            state=RunState.FINISHED,
+            started_at=recorder.manifest.lifecycle.started_at,
+            finished_at=finished_at,
+            completed_rounds=1,
+            final_goal=recorder.manifest.task.prompt,
+            termination_reason=ExperimentTerminationReason.CONSENSUS,
+            requested_shutdown_stages=[],
+            shutdown_stages=[],
+        )
+    )
+
+
 def _make_room(
     agents=None,
     max_turns: int = 1,
     cap: int = 10000,
     memories: dict | None = None,
     recorder=None,
+    task_context: str | None = None,
 ) -> ChatRoom:
     """Convenience builder for ChatRoom with sensible test defaults."""
     config = _make_config(max_turns=max_turns, cap=cap)
@@ -120,7 +222,90 @@ def _make_room(
         config=config,
         memories=memories or {},
         recorder=recorder,
+        task_context=task_context,
     )
+
+
+def test_room_uses_explicit_memory_and_log_roots(tmp_path):
+    """Controlled execution should not depend on mutable module-level paths."""
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.cost_controls.log_phase = "isolated"
+    agent = _make_mock_agent("haiku", "[COMPLETE]")
+    memory_root = tmp_path / "pilot" / "memory"
+    log_root = tmp_path / "pilot" / "logs"
+    room = ChatRoom(
+        agents=[agent],
+        cost_controller=CostController(config, [agent.name]),
+        config=config,
+        memories={"personal": {"haiku": None}, "shared": None},
+        memory_root=memory_root,
+        log_root=log_root,
+    )
+
+    with (
+        patch("village.chat_room.show_session_start"),
+        patch("village.chat_room.show_session_summary"),
+        patch("village.chat_room.show_autonomous_mode_notice"),
+        patch("village.chat_room.show_turn"),
+        patch("village.chat_room.show_info"),
+    ):
+        state = room.run("Test isolated roots.")
+
+    assert state.termination_reason is TerminationReason.CONSENSUS
+    assert (memory_root / "haiku.json").exists()
+    assert list((log_root / "isolated").glob("session_*.jsonl"))
+    assert not memory_module.MEMORY_DIR.exists()
+
+
+def test_room_resolves_logical_prior_slot_to_bound_artifact_source(tmp_path):
+    """Runtime lineage should use resolved source identity, not the logical slot."""
+    config = _make_config()
+    base = _artifact_manifest(config)
+    logical_reference = "prior-primary-deliverable"
+    content = '{"version":1}\n'
+    digest = task_context_sha256(content)
+    binding = ResolvedArtifactBinding(
+        logical_reference=logical_reference,
+        source_run_id="11111111-1111-4111-8111-111111111111",
+        source_task_instance_id="scenario-a-step-1",
+        source_artifact_id="22222222-2222-4222-8222-222222222222",
+        artifact_role=ArtifactRole.PRIMARY_DELIVERABLE,
+        sha256=digest,
+        media_type="application/json",
+        serialization_version="canonical-json-1",
+    )
+    task = replace(
+        base.task,
+        semantic=TaskSemantic.REVISE,
+        prior_references=[logical_reference],
+        prior_reference_hashes={logical_reference: digest},
+        prior_artifact_bindings=[binding],
+        resolved_prior_artifacts=None,
+        context_hash=None,
+    )
+    rendered = render_task_context(
+        base.identity,
+        task,
+        {logical_reference: content},
+    )
+    task = replace(
+        task,
+        resolved_prior_artifacts={logical_reference: content},
+        context_hash=task_context_sha256(rendered),
+    )
+    recorder = RunBundleRecorder(tmp_path, replace(base, task=task))
+
+    room = _make_room(
+        agents=[_make_mock_agent("haiku")],
+        recorder=recorder,
+    )
+
+    assert len(room._artifact_sources) == 1
+    assert room._artifact_sources[0].run_id == binding.source_run_id
+    assert room._artifact_sources[0].artifact_id == binding.source_artifact_id
+    assert room._artifact_sources[0].sha256 == binding.sha256
+    recorder.close()
 
 
 class TestTurnLogging:
@@ -193,6 +378,34 @@ class TestRoundRobinOrder:
     @patch("village.chat_room.show_session_summary")
     @patch("village.chat_room.show_info")
     @patch("village.chat_room._open_session_log")
+    def test_all_task_facing_agents_receive_one_identical_context(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt
+    ):
+        """ChatRoom should distribute one pre-rendered contract without mutation."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        task_context = "TASK CONTRACT (AUTHORITATIVE)\nSEMANTIC: produce_new"
+        agents = [_make_mock_agent("haiku"), _make_mock_agent("gpt4o_mini")]
+        room = _make_room(
+            agents=agents,
+            max_turns=1,
+            task_context=task_context,
+        )
+
+        room.run("Test goal.")
+
+        for agent in agents:
+            calls = agent.generate.call_args_list
+            assert calls[0].kwargs["task_context"] == task_context
+            assert all(
+                call.kwargs["task_context"] is None for call in calls[1:]
+            )
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
     def test_retry_attempts_are_numbered_without_retrying_recorder_failures(
         self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt
     ):
@@ -256,6 +469,658 @@ class TestExperimentTurnRecording:
             "operation-haiku"
         )
         assert assistant.kwargs["operation_id"] == "operation-haiku"
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_strict_artifact_submission_is_captured_after_its_committed_turn(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt,
+        tmp_path,
+    ):
+        """ChatRoom should persist canonical bytes with turn and model provenance."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=1)
+        recorder = RunBundleRecorder(
+            tmp_path / "runs", _artifact_manifest(config)
+        )
+        agent = _make_mock_agent(
+            "haiku",
+            message=(
+                "[ARTIFACT_SUBMISSION]\n{\"z\":2,\"a\":1}\n"
+                "[/ARTIFACT_SUBMISSION]\n[COMPLETE]"
+            ),
+        )
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"]),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"), patch.object(
+            room, "_finish_experiment_record"
+        ):
+            room.run("Maintain the spec.")
+
+        events = [
+            EventRecord.from_json(line)
+            for line in recorder.events_path.read_text(encoding="utf-8").splitlines()
+        ]
+        captured = next(
+            event for event in events
+            if event.event_type is EventType.ARTIFACT_CAPTURED
+        )
+        artifact = captured.payload["artifact"]
+        assert artifact["producing_event_indices"] == [3]
+        assert artifact["producing_model_operation_id"] == "operation-haiku"
+        assert artifact["disposition"] == ArtifactDisposition.PRODUCED.value
+        assert (recorder.bundle_path / artifact["relative_path"]).read_bytes() == (
+            b'{"a":1,"z":2}\n'
+        )
+        assert not any(
+            event.payload.get("failure_kind") == "missing_submission"
+            for event in events
+        )
+        recorder.close()
+
+
+class TestReuseArtifactControl:
+    """Exercise attributed reuse through the normal artifact candidate lifecycle."""
+
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_bound_reuse_request_copies_then_requires_candidate_approval(
+        self,
+        mock_log,
+        mock_info,
+        mock_summary,
+        mock_start,
+        mock_prompt,
+        mock_show,
+        tmp_path,
+    ):
+        """A reuse decision should create a candidate, not bypass completion safety."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        source_config = _make_config()
+        source_manifest = _artifact_manifest(source_config)
+        source_manifest = replace(
+            source_manifest,
+            lifecycle=replace(
+                source_manifest.lifecycle,
+                requested_shutdown_stages=[],
+            ),
+        )
+        source_recorder = RunBundleRecorder(tmp_path / "runs", source_manifest)
+        source_recorder.record_event(EventType.RUN_STARTED, {})
+        source = capture_canonical_json_submission(
+            source_recorder,
+            '[ARTIFACT_SUBMISSION]\n{"valid":true}\n[/ARTIFACT_SUBMISSION]',
+            role=ArtifactRole.PRIMARY_DELIVERABLE,
+            semantic=TaskSemantic.PRODUCE_NEW,
+            media_type="application/json",
+            serialization_version="canonical-json-1",
+            producing_event_index=1,
+            operation_id="source-operation",
+            actor_id="haiku",
+        )
+        assert source is not None
+        source_content = (
+            source_recorder.bundle_path / source.relative_path
+        ).read_text(encoding="utf-8")
+        _finalize_source_recorder(source_recorder)
+
+        config = _make_config(max_turns=3)
+        destination = RunBundleRecorder(
+            tmp_path / "runs",
+            _reuse_manifest(config, source, source_content),
+        )
+        agent = _make_mock_agent("haiku")
+        calls = 0
+
+        def generate(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                reuse_line = next(
+                    line
+                    for line in kwargs["task_context"].splitlines()
+                    if line.startswith("[REUSE_ARTIFACT ")
+                )
+                message = reuse_line
+            else:
+                message = next(
+                    line
+                    for line in kwargs["task_context"].splitlines()
+                    if line.startswith("[APPROVE ")
+                )
+            return AgentResponse(
+                thinking=None,
+                message=message,
+                input_tokens=10,
+                output_tokens=5,
+                model="test-model",
+                model_operation_ids=[f"operation-haiku-{calls}"],
+            )
+
+        agent.generate.side_effect = generate
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"]),
+            config=config,
+            memories={},
+            recorder=destination,
+        )
+
+        with patch.object(room, "_shutdown"):
+            state = room.run("Maintain the spec.")
+
+        events = [
+            EventRecord.from_json(line)
+            for line in destination.events_path.read_text(encoding="utf-8").splitlines()
+        ]
+        captured_events = [
+            event
+            for event in events
+            if event.event_type is EventType.ARTIFACT_CAPTURED
+        ]
+        captured = captured_events[0]
+        first_turn = next(
+            event
+            for event in events
+            if event.event_type is EventType.TURN_COMMITTED
+            and event.actor_id == "haiku"
+        )
+
+        assert state.termination_reason is TerminationReason.CONSENSUS
+        assert state.completed_rounds == 3
+        assert len(captured_events) == 1
+        assert captured.payload["artifact"]["disposition"] == "reused"
+        assert captured.payload["artifact"]["producing_event_indices"] == [
+            first_turn.event_index
+        ]
+        assert first_turn.payload["reuse_artifact_control"] == {
+            "logical_reference": "prior-primary-deliverable",
+            "artifact_id": source.artifact_id,
+            "sha256": source.sha256,
+        }
+        assert len(
+            [
+                event
+                for event in events
+                if event.event_type is EventType.CANDIDATE_APPROVAL_RECORDED
+            ]
+        ) == 1
+
+
+class TestCandidateBoundCompletion:
+    """Exercise the minimal artifact candidate approval state machine."""
+
+    @staticmethod
+    def _response(message: str, agent_name: str) -> AgentResponse:
+        """Build one deterministic provider response for a scripted candidate turn."""
+        return AgentResponse(
+            thinking=None,
+            message=message,
+            input_tokens=10,
+            output_tokens=5,
+            model="test-model",
+            model_operation_ids=[f"operation-{agent_name}"],
+        )
+
+    @staticmethod
+    def _approval_from_context(task_context: str) -> str:
+        """Copy the runtime-issued approval line from authoritative prompt context."""
+        return next(
+            line for line in task_context.splitlines() if line.startswith("[APPROVE ")
+        )
+
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_approvals_persist_across_rounds_for_unchanged_candidate(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_prompt, mock_show, tmp_path
+    ):
+        """Two attributed approvals in different rounds should reach consensus."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=3)
+        recorder = RunBundleRecorder(tmp_path / "runs", _artifact_manifest(config))
+        haiku = _make_mock_agent("haiku")
+        mini = _make_mock_agent("gpt4o_mini")
+        haiku_calls = 0
+
+        def haiku_generate(**kwargs):
+            nonlocal haiku_calls
+            haiku_calls += 1
+            if haiku_calls == 1:
+                return self._response(
+                    "[ARTIFACT_SUBMISSION]\n{\"value\":1}\n"
+                    "[/ARTIFACT_SUBMISSION]\n\n[COMPLETE]",
+                    "haiku",
+                )
+            return self._response(
+                self._approval_from_context(kwargs["task_context"]), "haiku"
+            )
+
+        mini.generate.side_effect = lambda **kwargs: self._response(
+            (
+                self._approval_from_context(kwargs["task_context"])
+                if "Candidate artifact ID:" in kwargs["task_context"]
+                else "Waiting for a candidate."
+            ),
+            "gpt4o_mini",
+        )
+        haiku.generate.side_effect = haiku_generate
+        room = ChatRoom(
+            agents=[haiku, mini],
+            cost_controller=CostController(config, ["haiku", "gpt4o_mini"]),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"):
+            state = room.run("Maintain the spec.")
+
+        assert state.termination_reason is TerminationReason.CONSENSUS
+        assert state.completed_rounds == 2
+        approval_events = [
+            EventRecord.from_json(line)
+            for line in recorder.events_path.read_text(encoding="utf-8").splitlines()
+            if '"event_type":"candidate_approval_recorded"' in line
+        ]
+        assert {event.actor_id for event in approval_events} == {
+            "haiku",
+            "gpt4o_mini",
+        }
+        recorder.close()
+
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_complete_marker_without_artifact_cannot_reach_formal_consensus(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_prompt, mock_show, tmp_path
+    ):
+        """Legacy completion syntax must not satisfy an artifact-bound task."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=1)
+        recorder = RunBundleRecorder(tmp_path / "runs", _artifact_manifest(config))
+        agent = _make_mock_agent("haiku", message="Done.\n[COMPLETE]")
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"]),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"):
+            state = room.run("Maintain the spec.")
+
+        assert state.termination_reason is TerminationReason.TURN_LIMIT
+        assert agent.generate.call_args.kwargs["include_completion"] is False
+        recorder.close()
+
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_malformed_envelope_feedback_guides_next_attempt_then_clears(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_prompt, mock_show,
+        tmp_path,
+    ):
+        """A rejected envelope should receive a final-position repair instruction."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=3)
+        recorder = RunBundleRecorder(tmp_path / "runs", _artifact_manifest(config))
+        agent = _make_mock_agent("haiku")
+        call_count = 0
+
+        def generate(**kwargs):
+            nonlocal call_count
+            call_count += 1
+            context = kwargs["task_context"]
+            instruction = kwargs["response_instruction"]
+            if call_count == 1:
+                assert "FORMAL TASK RESPONSE" in instruction
+                assert "[ARTIFACT_SUBMISSION]" in instruction
+                return self._response(
+                    "Here is the artifact.\n"
+                    "[ARTIFACT_SUBMISSION]\n{\"value\":1}\n"
+                    "[/ARTIFACT_SUBMISSION]",
+                    "haiku",
+                )
+            if call_count == 2:
+                assert "ARTIFACT SUBMISSION FEEDBACK" not in context
+                assert "previous artifact submission was NOT accepted" in instruction
+                assert "No candidate was captured" in instruction
+                assert "Resubmit the artifact now" in instruction
+                return self._response(
+                    "[ARTIFACT_SUBMISSION]\n{\"value\":1}\n"
+                    "[/ARTIFACT_SUBMISSION]",
+                    "haiku",
+                )
+            assert "exact APPROVE control" in instruction
+            assert "ARTIFACT SUBMISSION FEEDBACK" not in instruction
+            return self._response(self._approval_from_context(context), "haiku")
+
+        agent.generate.side_effect = generate
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"]),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"):
+            state = room.run("Maintain the spec.")
+
+        events = [
+            EventRecord.from_json(line)
+            for line in recorder.events_path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert state.termination_reason is TerminationReason.CONSENSUS
+        assert call_count == 3
+        assert len(
+            [event for event in events if event.event_type is EventType.ARTIFACT_CAPTURED]
+        ) == 1
+        assert [
+            event.payload["failure_kind"]
+            for event in events
+            if event.event_type is EventType.ARTIFACT_CAPTURE_FAILED
+        ] == ["malformed_submission"]
+        recorder.close()
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_replacement_invalidates_approval_and_repair_rounds_are_bounded(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt,
+        tmp_path,
+    ):
+        """A changed hash clears approval and cannot extend the repair window."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=5)
+        recorder = RunBundleRecorder(tmp_path / "runs", _artifact_manifest(config))
+        haiku = _make_mock_agent("haiku")
+        mini = _make_mock_agent("gpt4o_mini")
+        haiku_calls = 0
+        mini_calls = 0
+
+        def haiku_generate(**kwargs):
+            nonlocal haiku_calls
+            haiku_calls += 1
+            if haiku_calls == 1:
+                message = "[ARTIFACT_SUBMISSION]\n{\"value\":1}\n[/ARTIFACT_SUBMISSION]"
+            elif haiku_calls == 2:
+                message = "[ARTIFACT_SUBMISSION]\n{\"value\":2}\n[/ARTIFACT_SUBMISSION]"
+            else:
+                message = "Awaiting review."
+            return self._response(message, "haiku")
+
+        def mini_generate(**kwargs):
+            nonlocal mini_calls
+            mini_calls += 1
+            message = (
+                self._approval_from_context(kwargs["task_context"])
+                if mini_calls == 1
+                else "I have not approved the replacement."
+            )
+            return self._response(message, "gpt4o_mini")
+
+        haiku.generate.side_effect = haiku_generate
+        mini.generate.side_effect = mini_generate
+        cost = CostController(config, ["haiku", "gpt4o_mini"])
+        room = ChatRoom(
+            agents=[haiku, mini],
+            cost_controller=cost,
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"):
+            state = room.run("Maintain the spec.")
+
+        assert state.termination_reason is TerminationReason.PROTOCOL_REPAIR_EXHAUSTED
+        assert state.completed_rounds == 3
+        assert cost.get_report().per_purpose[BudgetPurpose.INFERENCE].calls == 6
+        events = [
+            EventRecord.from_json(line)
+            for line in recorder.events_path.read_text(encoding="utf-8").splitlines()
+        ]
+        invalidation = next(
+            event
+            for event in events
+            if event.event_type is EventType.CANDIDATE_APPROVALS_INVALIDATED
+        )
+        assert invalidation.payload["invalidated_agent_ids"] == ["gpt4o_mini"]
+        recorder.close()
+
+
+class TestPurposeAwareRuntimeBudgets:
+    """Verify inference exhaustion cannot spend the reserved shutdown allowance."""
+
+    def test_repair_instruction_matches_budget_measurement_and_generation(self):
+        """ChatRoom must gate and generate from the same call-specific constraint."""
+        config = _make_config(max_turns=1)
+        budget = BudgetPlan(
+            context_max_bytes_per_call=10_000,
+            memory_max_bytes_per_call=1_000,
+            memory_state_max_bytes=1_000,
+            inference_max_calls=1,
+            inference_max_tokens=100,
+            inference_max_cost_usd=None,
+            shutdown_max_calls=0,
+            shutdown_max_tokens=0,
+            shutdown_max_cost_usd=0.0,
+            evaluation_max_calls=0,
+            evaluation_max_tokens=0,
+            evaluation_max_cost_usd=0.0,
+            tool_max_calls=0,
+            tool_max_result_bytes=0,
+        )
+        agent = _make_mock_agent("haiku")
+        agent.measure_context_bytes.return_value = SimpleNamespace(
+            total_bytes=500,
+            fixed_instruction_bytes=300,
+            task_context_bytes=0,
+            history_bytes=100,
+            memory_bytes=100,
+        )
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"], budget),
+            config=config,
+            memories={},
+        )
+        instruction = "ARTIFACT SUBMISSION FEEDBACK (AUTHORITATIVE)\nRepair it."
+        room._artifact_submission_feedback = instruction
+
+        response = room._generate_with_budget(
+            agent,
+            history=[],
+            goal="Produce the artifact.",
+        )
+
+        assert response is agent.generate.return_value
+        assert (
+            agent.measure_context_bytes.call_args.kwargs["response_instruction"]
+            == instruction
+        )
+        assert agent.generate.call_args.kwargs["response_instruction"] == instruction
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_shutdown_call_runs_after_inference_bucket_is_exhausted(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt
+    ):
+        """One inference call at its cap should leave one reserved shutdown call."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=1)
+        budget = BudgetPlan(
+            context_max_bytes_per_call=10_000,
+            memory_max_bytes_per_call=1_000,
+            memory_state_max_bytes=1_000,
+            inference_max_calls=1,
+            inference_max_tokens=15,
+            inference_max_cost_usd=None,
+            shutdown_max_calls=1,
+            shutdown_max_tokens=15,
+            shutdown_max_cost_usd=None,
+            evaluation_max_calls=0,
+            evaluation_max_tokens=0,
+            evaluation_max_cost_usd=0.0,
+            tool_max_calls=0,
+            tool_max_result_bytes=0,
+        )
+        agent = _make_mock_agent("haiku", message="Done.\n[COMPLETE]")
+        agent.measure_context_bytes.return_value = SimpleNamespace(
+            total_bytes=500,
+            fixed_instruction_bytes=300,
+            task_context_bytes=0,
+            history_bytes=100,
+            memory_bytes=100,
+        )
+        cost = CostController(config, ["haiku"], budget)
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=cost,
+            config=config,
+            memories={},
+        )
+
+        room.run("Finish once.")
+
+        purposes = [call.kwargs["purpose"] for call in agent.generate.call_args_list]
+        assert purposes == [
+            ModelOperationPurpose.CONVERSATION,
+            ModelOperationPurpose.PERSONAL_SUMMARY,
+        ]
+        report = cost.get_report()
+        assert report.per_purpose[BudgetPurpose.INFERENCE].total_tokens == 15
+        assert report.per_purpose[BudgetPurpose.SHUTDOWN].total_tokens == 15
+        assert report.total_input_tokens + report.total_output_tokens == 30
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_malformed_final_submission_records_malformed_and_missing_states(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt,
+        tmp_path,
+    ):
+        """A completion vote cannot turn invalid artifact syntax into a capture."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=1)
+        recorder = RunBundleRecorder(
+            tmp_path / "runs", _artifact_manifest(config)
+        )
+        agent = _make_mock_agent(
+            "haiku",
+            message=(
+                "[ARTIFACT_SUBMISSION]\nnot-json\n"
+                "[/ARTIFACT_SUBMISSION]\n[COMPLETE]"
+            ),
+        )
+        room = ChatRoom(
+            agents=[agent],
+            cost_controller=CostController(config, ["haiku"]),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        with patch.object(room, "_shutdown"), patch.object(
+            room, "_finish_experiment_record"
+        ):
+            room.run("Maintain the spec.")
+
+        failure_kinds = [
+            event.payload["failure_kind"]
+            for event in (
+                EventRecord.from_json(line)
+                for line in recorder.events_path.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+            )
+            if event.event_type is EventType.ARTIFACT_CAPTURE_FAILED
+        ]
+        assert failure_kinds == ["malformed_submission", "missing_submission"]
+        assert list(recorder.artifacts_path.iterdir()) == []
+        recorder.close()
+
+    @patch("village.chat_room.prompt_user", return_value="")
+    @patch("village.chat_room.show_turn")
+    @patch("village.chat_room.show_session_start")
+    @patch("village.chat_room.show_session_summary")
+    @patch("village.chat_room.show_info")
+    @patch("village.chat_room._open_session_log")
+    def test_artifact_write_failure_stops_later_agents_and_shutdown_calls(
+        self, mock_log, mock_info, mock_summary, mock_start, mock_show, mock_prompt,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A failed artifact write must prevent all later paid model operations."""
+        mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
+        config = _make_config(max_turns=1)
+        recorder = RunBundleRecorder(
+            tmp_path / "runs", _artifact_manifest(config)
+        )
+        first = _make_mock_agent(
+            "haiku",
+            message=(
+                "[ARTIFACT_SUBMISSION]\n{}\n[/ARTIFACT_SUBMISSION]"
+            ),
+        )
+        second = _make_mock_agent("gpt4o_mini")
+        room = ChatRoom(
+            agents=[first, second],
+            cost_controller=CostController(
+                config, ["haiku", "gpt4o_mini"]
+            ),
+            config=config,
+            memories={},
+            recorder=recorder,
+        )
+
+        def fail_write(_path, _content):
+            raise RecorderWriteError("simulated artifact failure")
+
+        monkeypatch.setattr("experiment.recorder._exclusive_write_bytes", fail_write)
+        with patch.object(room, "_shutdown") as shutdown:
+            with pytest.raises(RecorderWriteError, match="artifact failure"):
+                room.run("Maintain the spec.")
+
+        first.generate.assert_called_once()
+        second.generate.assert_not_called()
+        shutdown.assert_not_called()
+        assert recorder.failed is True
 
     @patch("village.agent.anthropic.Anthropic")
     def test_tool_round_trip_records_two_calls_and_one_committed_turn(

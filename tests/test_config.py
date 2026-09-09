@@ -41,13 +41,14 @@ def valid_config_data() -> dict[str, Any]:
             "run_root": "data/runs",
             "experiment_id": None,
             "task_definition_id": "interactive-session-v1",
+            "task_definition_version": "1.0",
             "condition_id": "test-condition",
             "task_semantic": "produce_new",
             "prior_references": [],
             "memory_policy_name": "phase2a-structured",
             "memory_policy_version": "1.0",
             "pricing_verification_date": "2026-09-03",
-            "prompt_template_version": "1.0",
+            "prompt_template_version": "2.0",
         },
         "agents": {
             "haiku": {
@@ -97,6 +98,8 @@ def test_repository_config_loads_with_expected_roster_order():
     assert all(agent.enabled for agent in config.agents.values())
     assert config.experiment.run_root == "data/runs"
     assert config.experiment.task_semantic == "produce_new"
+    assert config.experiment.task_definition_version == "1.0"
+    assert config.experiment.prompt_template_version == "2.0"
 
 
 def test_continuation_semantics_require_prior_references(
@@ -131,12 +134,14 @@ def test_optional_cost_controls_keep_documented_defaults(
     del data["cost_controls"]["memory_history_window"]
     del data["cost_controls"]["web_search_enabled"]
     del data["cost_controls"]["log_phase"]
+    data["cost_controls"].pop("protocol_repair_max_rounds", None)
 
     controls = load_config(_write_config(tmp_path, data)).cost_controls
 
     assert controls.memory_history_window == 3
     assert controls.web_search_enabled is False
     assert controls.log_phase == "default"
+    assert controls.protocol_repair_max_rounds == 2
 
 
 @pytest.mark.parametrize(
@@ -163,6 +168,7 @@ def test_boolean_fields_reject_truthy_non_booleans(
         (("cost_controls", "max_turns_per_session"), 2.5, "max_turns_per_session"),
         (("cost_controls", "per_agent_token_cap"), 0, "per_agent_token_cap"),
         (("cost_controls", "memory_history_window"), -1, "memory_history_window"),
+        (("cost_controls", "protocol_repair_max_rounds"), 0, "protocol_repair_max_rounds"),
     ],
 )
 def test_integer_controls_enforce_type_and_range(

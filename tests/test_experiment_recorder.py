@@ -9,19 +9,29 @@ import pytest
 
 from experiment.inspection import InspectionStatus, inspect_run_bundle
 from experiment.recorder import (
+    GraderResultExistsError,
     RecorderStateError,
     RecorderWriteError,
     RunBundleRecorder,
     RunExistsError,
     content_sha256,
+    write_grader_result,
 )
 from experiment.schema import (
     AgentSpec,
     CodeState,
+    ConditionBlindingStatus,
+    CriterionResult,
+    CriterionStatus,
+    EvaluationUsage,
+    EvaluatorIdentity,
     EventRecord,
     EventType,
     ExecutionConfig,
     ExperimentalIdentity,
+    GraderResult,
+    GraderStatus,
+    GraderType,
     LifecycleSummary,
     MemoryCondition,
     ModelPrice,
@@ -121,6 +131,7 @@ def test_recorder_creates_complete_initial_layout_before_events(tmp_path):
     assert recorder.bundle_path == tmp_path / RUN_ID
     assert recorder.manifest_path.is_file()
     assert recorder.events_path.is_file()
+    assert recorder.artifacts_path.is_dir()
     assert recorder.events_path.read_text(encoding="utf-8") == ""
     assert not (recorder.bundle_path / "outcome.json").exists()
     assert RunManifest.from_json(
@@ -296,6 +307,50 @@ def test_manifest_replace_failure_preserves_previous_valid_manifest(
         recorder.manifest_path.read_text(encoding="utf-8")
     )
     assert restored.lifecycle.state is RunState.RUNNING
+
+
+def test_grader_result_writer_is_post_finalization_and_immutable(tmp_path):
+    """Criterion evidence should use its own exclusive post-run write boundary."""
+    recorder = RunBundleRecorder(tmp_path, _running_manifest())
+    recorder.record_event(EventType.RUN_STARTED, {}, timestamp=STARTED_AT)
+    result = GraderResult(
+        result_id="11111111-1111-4111-8111-111111111111",
+        run_id=RUN_ID,
+        task_definition_id="recorder-smoke-v1",
+        task_definition_version="1.0",
+        task_instance_id="recorder-smoke-instance-a",
+        oracle_version="1.0",
+        oracle_source_fixture_hash="c" * 64,
+        evaluator=EvaluatorIdentity("schema-check", "deterministic", "1.0"),
+        grader_type=GraderType.DETERMINISTIC,
+        evaluated_at=FINISHED_AT,
+        status=GraderStatus.PASSED,
+        artifact_ids=[],
+        criteria=[
+            CriterionResult(
+                criterion_id="bundle_readable",
+                critical=True,
+                status=CriterionStatus.PASSED,
+                evidence_references=["manifest.json"],
+            )
+        ],
+        metrics={},
+        evidence_event_indices=[1],
+        missing_evidence=[],
+        invalid_evidence=[],
+        latency_ms=0,
+        usage=EvaluationUsage(),
+        condition_blinding=ConditionBlindingStatus.NOT_APPLICABLE,
+    )
+
+    with pytest.raises(RecorderStateError, match="only after the run is finalized"):
+        write_grader_result(recorder.bundle_path, result)
+    recorder.finalize(_finished_lifecycle())
+    path = write_grader_result(recorder.bundle_path, result)
+
+    assert GraderResult.from_json(path.read_text(encoding="utf-8")) == result
+    with pytest.raises(GraderResultExistsError, match="already exists"):
+        write_grader_result(recorder.bundle_path, result)
     assert list(recorder.bundle_path.glob("*.tmp")) == []
 
 

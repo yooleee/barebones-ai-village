@@ -90,6 +90,7 @@ class CostControls:
     memory_history_window: int = 3
     web_search_enabled: bool = False
     log_phase: str = "default"
+    protocol_repair_max_rounds: int = 2
 
 
 @dataclass
@@ -124,6 +125,7 @@ class ExperimentConfig:
         run_root: Parent directory for per-run experiment bundles.
         experiment_id: Optional study identity shared by related runs.
         task_definition_id: Stable identity for this task entry point.
+        task_definition_version: Version of the stable task contract.
         condition_id: Experimental condition represented by current configuration.
         task_semantic: Whether prior work may satisfy the new task instance.
         prior_references: Explicit prior artifacts or states required by the semantic.
@@ -141,6 +143,7 @@ class ExperimentConfig:
     run_root: str = "data/runs"
     experiment_id: str | None = None
     task_definition_id: str = "interactive-session-v1"
+    task_definition_version: str = "1.0"
     condition_id: str = "phase2a-structured-memory"
     task_semantic: str = "produce_new"
     prior_references: list[str] = field(default_factory=list)
@@ -310,6 +313,11 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
         log_phase=_require_string(
             cc_raw.get("log_phase", "default"), "cost_controls.log_phase"
         ),
+        protocol_repair_max_rounds=_require_int(
+            cc_raw.get("protocol_repair_max_rounds", 2),
+            "cost_controls.protocol_repair_max_rounds",
+            minimum=1,
+        ),
     )
 
     # Build Pricing
@@ -396,6 +404,10 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
         task_definition_id=_require_string(
             _required(experiment_raw, "task_definition_id", "experiment"),
             "experiment.task_definition_id",
+        ),
+        task_definition_version=_require_string(
+            experiment_raw.get("task_definition_version", "1.0"),
+            "experiment.task_definition_version",
         ),
         condition_id=_require_string(
             _required(experiment_raw, "condition_id", "experiment"),

@@ -16,10 +16,21 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import unquote, urlparse
 
-from experiment.recorder import RecorderStateError, validate_outcome_for_bundle
+from experiment.recorder import (
+    RecorderStateError,
+    validate_grader_result_for_bundle,
+    validate_outcome_for_bundle,
+    validate_outcome_grader_files,
+)
 from experiment.schema import (
+    ArtifactCaptureFailureKind,
+    ArtifactDisposition,
+    ArtifactLineageRelation,
+    ArtifactRecord,
+    ArtifactRole,
     EventRecord,
     EventType,
+    GraderResult,
     OutcomeRecord,
     RunManifest,
     RunState,
@@ -76,6 +87,13 @@ class RunInspection:
     model_operations_finished: int
     model_operations_failed: int
     committed_turns: int
+    artifacts_captured: int
+    artifact_dispositions: dict[str, int]
+    grader_results: int
+    evaluation_provider_calls: int
+    evaluation_input_tokens: int
+    evaluation_output_tokens: int
+    evaluation_estimated_cost_usd: float
     outcome_status: str | None
     issues: tuple[InspectionIssue, ...]
 
@@ -100,6 +118,15 @@ class RunInspection:
                 "failed": self.model_operations_failed,
             },
             "committed_turns": self.committed_turns,
+            "artifacts_captured": self.artifacts_captured,
+            "artifact_dispositions": self.artifact_dispositions,
+            "evaluation": {
+                "grader_results": self.grader_results,
+                "provider_calls": self.evaluation_provider_calls,
+                "input_tokens": self.evaluation_input_tokens,
+                "output_tokens": self.evaluation_output_tokens,
+                "estimated_cost_usd": self.evaluation_estimated_cost_usd,
+            },
             "outcome_status": self.outcome_status,
             "issues": [issue.to_dict() for issue in self.issues],
         }
@@ -436,6 +463,65 @@ def _validate_finished_run(
                 "model operations.",
             )
 
+    by_purpose = terminal.payload.get("provider_usage_by_purpose")
+    if by_purpose is not None:
+        if not isinstance(by_purpose, dict):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "invalid_purpose_usage",
+                "The terminal provider usage by purpose must be an object.",
+            )
+        else:
+            starts = {
+                event.operation_id: event.payload.get("purpose")
+                for event in events
+                if event.event_type is EventType.MODEL_OPERATION_STARTED
+            }
+            expected = {
+                "inference": {
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+                "shutdown": {
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+                "evaluation": {
+                    "calls": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+            }
+            for event in finished_operations:
+                operation_purpose = starts.get(event.operation_id)
+                bucket = (
+                    "inference"
+                    if operation_purpose in {"conversation", "tool_followup"}
+                    else "shutdown"
+                )
+                expected[bucket]["calls"] += 1
+                for field_name in (
+                    "input_tokens",
+                    "output_tokens",
+                    "estimated_cost_usd",
+                ):
+                    value = event.payload.get(field_name)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        expected[bucket][field_name] += value
+            if by_purpose != expected:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "purpose_usage_mismatch",
+                    "Terminal purpose usage does not reconcile with completed model operations.",
+                )
+
     if manifest.lifecycle.termination_reason is TerminationReason.PROVIDER_FAILURE:
         return
     stage_events: dict[str, list[str]] = {}
@@ -517,6 +603,375 @@ def _validate_artifacts(
             )
 
 
+def _validate_captured_artifacts(
+    bundle: Path,
+    manifest: RunManifest | None,
+    events: list[EventRecord],
+    successful_model_operations: set[str],
+    issues: list[InspectionIssue],
+) -> tuple[ArtifactRecord, ...]:
+    """Validate capture-event metadata against exact bundle bytes and provenance."""
+    records: list[ArtifactRecord] = []
+    artifact_ids: set[str] = set()
+    relative_paths: set[str] = set()
+    event_indices = {event.event_index for event in events}
+    capture_paths: set[Path] = set()
+
+    for event in events:
+        if event.event_type is EventType.ARTIFACT_CAPTURE_FAILED:
+            try:
+                ArtifactRole(event.payload.get("role"))
+                failure_kind = ArtifactCaptureFailureKind(
+                    event.payload.get("failure_kind")
+                )
+            except (TypeError, ValueError):
+                failure_kind = None
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_failure_event_invalid",
+                    "An artifact capture failure has invalid role or failure kind.",
+                )
+            if (
+                failure_kind is ArtifactCaptureFailureKind.MISSING_SUBMISSION
+                and event.payload.get("disposition")
+                != ArtifactDisposition.MISSING.value
+            ):
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "missing_artifact_disposition_invalid",
+                    "A missing artifact event must record the missing disposition.",
+                )
+            producer = event.payload.get("producing_event_index")
+            if producer is not None and (
+                isinstance(producer, bool)
+                or not isinstance(producer, int)
+                or producer not in event_indices
+                or producer >= event.event_index
+            ):
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_failure_producer_invalid",
+                    "An artifact capture failure does not reference an earlier event.",
+                )
+            continue
+        if event.event_type is not EventType.ARTIFACT_CAPTURED:
+            continue
+        raw = event.payload.get("artifact")
+        try:
+            if not isinstance(raw, dict):
+                raise SchemaValidationError(
+                    "artifact_captured payload must contain an artifact object."
+                )
+            artifact = ArtifactRecord.from_dict(raw)
+        except SchemaValidationError:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_capture_event_invalid",
+                "An artifact_captured event contains invalid artifact metadata.",
+            )
+            continue
+        records.append(artifact)
+        capture_paths.add(bundle / Path(artifact.relative_path))
+
+        if manifest is not None and manifest.schema_version not in {
+            "1.2.0",
+            "1.3.0",
+            "1.4.0",
+            "1.5.0",
+            "1.6.0",
+        }:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_manifest_version_mismatch",
+                "Artifact capture evidence requires a Phase 3 manifest version.",
+            )
+
+        if artifact.artifact_id in artifact_ids:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "duplicate_artifact_id",
+                "Captured artifact IDs must be unique within a run.",
+            )
+        artifact_ids.add(artifact.artifact_id)
+        if artifact.relative_path in relative_paths:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "duplicate_artifact_path",
+                "Captured artifact paths must be unique within a run.",
+            )
+        relative_paths.add(artifact.relative_path)
+
+        if manifest is not None and (
+            artifact.run_id != manifest.run_id
+            or artifact.task_instance_id != manifest.identity.task_instance_id
+        ):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_identity_mismatch",
+                "A captured artifact does not match the bundle run and task identity.",
+            )
+        if (
+            manifest is not None
+            and manifest.task.artifact_media_type is not None
+            and (
+                artifact.media_type != manifest.task.artifact_media_type
+                or artifact.serialization_version
+                != manifest.task.artifact_serialization_version
+            )
+        ):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_contract_mismatch",
+                "A captured artifact differs from the task media or serialization contract.",
+            )
+        if artifact.captured_at != event.timestamp:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_timestamp_mismatch",
+                "A captured artifact timestamp differs from its capture event.",
+            )
+        if artifact.producing_model_operation_id != event.operation_id:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_operation_mismatch",
+                "A captured artifact and its event disagree about model provenance.",
+            )
+        for producer in artifact.producing_event_indices:
+            if producer not in event_indices or producer >= event.event_index:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_producer_event_invalid",
+                    "A captured artifact does not reference an earlier producing event.",
+                )
+        if (
+            artifact.producing_model_operation_id is not None
+            and artifact.producing_model_operation_id
+            not in successful_model_operations
+        ):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_model_producer_invalid",
+                "A captured artifact does not reference a successful model operation.",
+            )
+
+        artifact_path = bundle / Path(artifact.relative_path)
+        try:
+            content = artifact_path.read_bytes()
+        except OSError:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "captured_artifact_unreadable",
+                "A captured artifact file is missing or unreadable.",
+            )
+            continue
+        digest = hashlib.sha256(content).hexdigest()
+        if len(content) != artifact.byte_length:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_length_mismatch",
+                "A captured artifact byte length differs from its record.",
+            )
+        if digest != artifact.sha256:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "captured_artifact_hash_mismatch",
+                "A captured artifact does not match its recorded SHA-256 hash.",
+            )
+
+        relevant_lineage = {
+            item.relation: item for item in artifact.lineage
+        }
+        if artifact.disposition is ArtifactDisposition.REUSED:
+            source = relevant_lineage.get(ArtifactLineageRelation.REUSES)
+            if (
+                source is None
+                or artifact.sha256 != source.source_sha256
+            ):
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_reuse_invalid",
+                    "Reuse must be a byte-identical copy of its declared source.",
+                )
+        if artifact.disposition is ArtifactDisposition.REVISED:
+            source = relevant_lineage.get(ArtifactLineageRelation.REVISES)
+            if source is None or artifact.sha256 == source.source_sha256:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_revision_unchanged",
+                    "A revision must identify a source and change its exact bytes.",
+                )
+        if (
+            artifact.disposition is ArtifactDisposition.RECONSTRUCTED
+            and artifact.producing_model_operation_id is None
+        ):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_reconstruction_missing_producer",
+                "A reconstruction must identify its producing model operation.",
+            )
+
+    artifacts_dir = bundle / "artifacts"
+    if manifest is not None and manifest.schema_version in {
+        "1.2.0",
+        "1.3.0",
+        "1.4.0",
+        "1.5.0",
+        "1.6.0",
+    }:
+        if not artifacts_dir.is_dir():
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "artifact_directory_missing",
+                "A Phase 3 bundle is missing its artifacts directory.",
+            )
+        else:
+            try:
+                stored_paths = {
+                    path for path in artifacts_dir.iterdir() if path.is_file()
+                }
+            except OSError:
+                stored_paths = set()
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "artifact_directory_unreadable",
+                    "The artifacts directory could not be inspected.",
+                )
+            for orphan in stored_paths - capture_paths:
+                if not orphan.name.startswith("."):
+                    _add_issue(
+                        issues,
+                        IssueSeverity.ERROR,
+                        "orphan_artifact_file",
+                        "An artifact file has no artifact_captured event.",
+                    )
+    return tuple(records)
+
+
+def _artifact_disposition_counts(
+    artifacts: tuple[ArtifactRecord, ...],
+    events: list[EventRecord],
+) -> dict[str, int]:
+    """Count bounded captured and explicit missing dispositions for reporting."""
+    counts: dict[str, int] = {}
+    for artifact in artifacts:
+        value = artifact.disposition.value
+        counts[value] = counts.get(value, 0) + 1
+    for event in events:
+        if (
+            event.event_type is EventType.ARTIFACT_CAPTURE_FAILED
+            and event.payload.get("failure_kind")
+            == ArtifactCaptureFailureKind.MISSING_SUBMISSION.value
+            and event.payload.get("disposition")
+            == ArtifactDisposition.MISSING.value
+        ):
+            counts[ArtifactDisposition.MISSING.value] = (
+                counts.get(ArtifactDisposition.MISSING.value, 0) + 1
+            )
+    return counts
+
+
+def _load_grader_results(
+    bundle: Path,
+    manifest: RunManifest | None,
+    events: list[EventRecord],
+    issues: list[InspectionIssue],
+) -> tuple[GraderResult, ...]:
+    """Load and validate immutable criterion-level evaluation evidence."""
+    result_directory = bundle / "evaluation" / "grader-results"
+    if not result_directory.exists():
+        return ()
+    if not result_directory.is_dir():
+        _add_issue(
+            issues,
+            IssueSeverity.ERROR,
+            "grader_result_directory_invalid",
+            "The grader-result path is not a directory.",
+        )
+        return ()
+    try:
+        paths = sorted(path for path in result_directory.iterdir() if path.is_file())
+    except OSError:
+        _add_issue(
+            issues,
+            IssueSeverity.ERROR,
+            "grader_result_directory_unreadable",
+            "The grader-result directory could not be inspected.",
+        )
+        return ()
+
+    results: list[GraderResult] = []
+    result_ids: set[str] = set()
+    for path in paths:
+        if path.name.startswith("."):
+            continue
+        if path.suffix != ".json":
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "unexpected_evaluation_file",
+                "The grader-result directory contains an unexpected file.",
+            )
+            continue
+        try:
+            result = GraderResult.from_json(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, SchemaValidationError):
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "grader_result_unreadable",
+                "A grader result is missing or invalid.",
+            )
+            continue
+        results.append(result)
+        if path.name != f"{result.result_id}.json":
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "grader_result_path_mismatch",
+                "A grader-result filename differs from its recorded identity.",
+            )
+        if result.result_id in result_ids:
+            _add_issue(
+                issues,
+                IssueSeverity.ERROR,
+                "duplicate_grader_result_id",
+                "Grader result IDs must be unique within a run bundle.",
+            )
+        result_ids.add(result.result_id)
+        if manifest is not None:
+            try:
+                validate_grader_result_for_bundle(manifest, events, result)
+            except RecorderStateError:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "grader_result_bundle_mismatch",
+                    "A grader result does not match the finalized run evidence.",
+                )
+    return tuple(results)
+
+
 def inspect_run_bundle(path: str | Path) -> RunInspection:
     """Inspect one run bundle and return a non-mutating integrity report.
 
@@ -536,6 +991,7 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
     manifest: RunManifest | None = None
     outcome: OutcomeRecord | None = None
     events: list[EventRecord] = []
+    grader_results: tuple[GraderResult, ...] = ()
 
     manifest_path = bundle / "manifest.json"
     events_path = bundle / "events.jsonl"
@@ -625,6 +1081,14 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
     )
     _validate_turn_provenance(events, successful_models, issues)
     _validate_operation_references(events, issues)
+    captured_artifacts = _validate_captured_artifacts(
+        bundle,
+        manifest,
+        events,
+        successful_models,
+        issues,
+    )
+    grader_results = _load_grader_results(bundle, manifest, events, issues)
 
     if manifest is not None:
         _validate_finished_run(manifest, events, issues)
@@ -638,7 +1102,25 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
                     "outcome_bundle_mismatch",
                     "The outcome does not satisfy the run identity and task contract.",
                 )
+            try:
+                validate_outcome_grader_files(bundle, manifest, events, outcome)
+            except RecorderStateError:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "outcome_grader_evidence_invalid",
+                    "The outcome's grader-result evidence is missing or inconsistent.",
+                )
             _validate_artifacts(bundle, outcome, issues)
+            linked_ids = {item.result_id for item in outcome.grader_results}
+            stored_ids = {item.result_id for item in grader_results}
+            if linked_ids != stored_ids:
+                _add_issue(
+                    issues,
+                    IssueSeverity.ERROR,
+                    "outcome_grader_set_mismatch",
+                    "The outcome does not reference exactly the stored grader results.",
+                )
 
     record_values: list[tuple[str, Any]] = []
     if manifest is not None:
@@ -648,6 +1130,10 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
     )
     if outcome is not None:
         record_values.append(("outcome", outcome.to_dict()))
+    record_values.extend(
+        (f"grader_results[{result.result_id}]", result.to_dict())
+        for result in grader_results
+    )
     for location, value in record_values:
         for forbidden_path in _find_forbidden_fields(value, location):
             _add_issue(
@@ -692,6 +1178,23 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
         committed_turns=sum(
             event.event_type is EventType.TURN_COMMITTED for event in events
         ),
+        artifacts_captured=len(captured_artifacts),
+        artifact_dispositions=_artifact_disposition_counts(
+            captured_artifacts, events
+        ),
+        grader_results=len(grader_results),
+        evaluation_provider_calls=sum(
+            result.usage.provider_calls for result in grader_results
+        ),
+        evaluation_input_tokens=sum(
+            result.usage.input_tokens for result in grader_results
+        ),
+        evaluation_output_tokens=sum(
+            result.usage.output_tokens for result in grader_results
+        ),
+        evaluation_estimated_cost_usd=sum(
+            result.usage.estimated_cost_usd for result in grader_results
+        ),
         outcome_status=outcome.status.value if outcome is not None else None,
         issues=tuple(issues),
     )
@@ -713,6 +1216,8 @@ def _format_report(report: RunInspection) -> str:
             f"{report.model_operations_failed} failed"
         ),
         f"Committed turns: {report.committed_turns}",
+        f"Artifacts captured: {report.artifacts_captured}",
+        f"Grader results: {report.grader_results}",
         f"Outcome: {report.outcome_status or 'not evaluated'}",
     ]
     if report.issues:

@@ -70,6 +70,40 @@ class TestLoadPersonal:
         assert result["reflections"][0]["summary"] == "We chose Experiment Replay."
 
 
+def test_explicit_memory_root_overrides_module_default(tmp_path):
+    """A controlled run should read and write only its supplied memory root."""
+    default_root = memory_module.MEMORY_DIR
+    explicit_root = tmp_path / "isolated" / "memory"
+    reflection = {
+        "session": 1,
+        "goal": "Test isolated memory.",
+        "summary": "Isolation succeeded.",
+        "my_contributions": "Checked paths.",
+        "open_questions": [],
+    }
+
+    memory_module.save_personal(
+        "haiku",
+        reflection,
+        session_count=1,
+        memory_root=explicit_root,
+    )
+    loaded = memory_module.load_all(
+        ["haiku"],
+        memory_root=explicit_root,
+    )
+
+    assert (explicit_root / "haiku.json").exists()
+    assert not (default_root / "haiku.json").exists()
+    assert loaded["personal"]["haiku"]["reflections"] == [reflection]
+    assert memory_module.memory_source_paths(
+        ["haiku"], memory_root=explicit_root
+    ) == [
+        str(explicit_root / "haiku.json"),
+        str(explicit_root / "shared.json"),
+    ]
+
+
 class TestLoadShared:
     """Tests for load_shared() — loading shared consensus decisions."""
 

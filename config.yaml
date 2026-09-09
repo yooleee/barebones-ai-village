@@ -15,6 +15,7 @@ cost_controls:
   memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section
   web_search_enabled: false          # Set true to give agents web_search and read_url tools (requires TAVILY_API_KEY)
   log_phase: "phase_2a"             # Subdirectory under logs/ for this phase's session logs
+  protocol_repair_max_rounds: 2     # Additional candidate-approval rounds after first valid capture
 
 # Standard synchronous text prices per million tokens (USD), verified 2026-09-03.
 # See PRICING.md for official sources, refresh procedure, and estimate limitations.
@@ -33,13 +34,14 @@ experiment:
   run_root: "data/runs"
   experiment_id: null
   task_definition_id: "interactive-session-v1"
+  task_definition_version: "1.0"
   condition_id: "phase2a-structured-memory"
   task_semantic: "produce_new"
   prior_references: []
   memory_policy_name: "phase2a-structured"
   memory_policy_version: "1.0"
   pricing_verification_date: "2026-09-03"
-  prompt_template_version: "1.0"
+  prompt_template_version: "2.0"
 
 agents:
   haiku:

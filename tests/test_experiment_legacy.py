@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from experiment.artifacts import capture_canonical_json_submission
 from experiment.inspection import InspectionStatus, inspect_run_bundle
 from experiment.legacy import load_compatible_run
 from experiment.recorder import (
@@ -21,6 +22,7 @@ from experiment.recorder import (
 from experiment.schema import (
     ArtifactDisposition,
     ArtifactReference,
+    ArtifactRole,
     EvaluationStatus,
     EvaluatorIdentity,
     EventType,
@@ -73,6 +75,7 @@ def _finished_bundle(
     *,
     semantic: TaskSemantic = TaskSemantic.PRODUCE_NEW,
     prior_references: list[str] | None = None,
+    artifact_message: str | None = None,
 ) -> RunBundleRecorder:
     """Create a minimal finalized bundle with one committed assistant turn."""
     config = load_config("config.yaml")
@@ -83,6 +86,9 @@ def _finished_bundle(
             manifest.task,
             semantic=semantic,
             prior_references=prior_references or [],
+            prior_reference_hashes=None,
+            resolved_prior_artifacts=None,
+            context_hash=None,
         ),
         lifecycle=replace(
             manifest.lifecycle,
@@ -126,6 +132,18 @@ def _finished_bundle(
         actor_id="haiku",
         operation_id=operation_id,
     )
+    if artifact_message is not None:
+        capture_canonical_json_submission(
+            recorder,
+            artifact_message,
+            role=ArtifactRole.PRIMARY_DELIVERABLE,
+            semantic=TaskSemantic.PRODUCE_NEW,
+            media_type="application/json",
+            serialization_version="canonical-json-1",
+            producing_event_index=3,
+            operation_id=operation_id,
+            actor_id="haiku",
+        )
     initial = recorder.manifest.lifecycle
     finished_at = _utc_now()
     recorder.record_event(
@@ -352,6 +370,7 @@ def test_all_historical_logs_are_read_only_and_mark_unknown_facts():
         assert view.termination_reason is None
         assert view.evaluation_status is None
         assert view.artifact_disposition is None
+        assert view.artifacts is None
     after = {
         path: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in HISTORICAL_LOGS
@@ -390,6 +409,42 @@ def test_monitor_loads_only_committed_turns_from_current_bundle(tmp_path):
     assert entries[0].model == "test-model"
     assert entries[0].input_tokens == 10
     assert entries[0].output_tokens == 5
+
+
+def test_bundle_loader_exposes_captured_artifact_records_without_content(tmp_path):
+    """Current bundle compatibility should expose identities, not parsed payloads."""
+    recorder = _finished_bundle(
+        tmp_path,
+        artifact_message=(
+            "[ARTIFACT_SUBMISSION]\n{\"answer\":42}\n"
+            "[/ARTIFACT_SUBMISSION]"
+        ),
+    )
+
+    view = load_compatible_run(recorder.bundle_path)
+
+    assert view.artifacts is not None
+    assert len(view.artifacts) == 1
+    assert view.artifacts[0].disposition is ArtifactDisposition.PRODUCED
+    assert not hasattr(view.artifacts[0], "content")
+
+
+def test_bundle_loader_keeps_artifact_facts_unknown_for_schema_1_0(tmp_path):
+    """An older bundle with no capture vocabulary should not receive an empty fact."""
+    recorder = _finished_bundle(tmp_path)
+    manifest = json.loads(recorder.manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = "1.0.0"
+    recorder.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    event_lines = []
+    for line in recorder.events_path.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        event["schema_version"] = "1.0.0"
+        event_lines.append(json.dumps(event))
+    recorder.events_path.write_text("\n".join(event_lines) + "\n", encoding="utf-8")
+
+    view = load_compatible_run(recorder.bundle_path)
+
+    assert view.artifacts is None
 
 
 def test_session_metadata_does_not_invent_legacy_experiment_facts():
