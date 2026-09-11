@@ -2,11 +2,20 @@
 
 **Status:** Living roadmap
 
-**Current phase:** Phase 3 experimental gate satisfied on 2026-09-08. Pre-Phase-4 repository
-cleanup and verification are complete, and the approved commit sequence is being recorded.
-Phase 4 remains blocked pending push readiness and external review.
+**Current phase:** Phase 4 passed its approved offline acceptance gate in Unit 4E. Structured memory
+and no persistence are selectable in the cooperative runtime. See the
+[acceptance audit](phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) for evidence and limitations.
+The final 15-session live rerun is user-accepted. The
+[replication report](phases/phase4/PHASE4_LIVE_REPLICATION_REPORT.md) preserves earlier failures and
+one unexplained isolated Gemini empty-text response in the accepted batch. Repository stabilization
+and Phase 4 closure remain pending. Bounded cleanup is verified. The next step is commit planning.
+Live memory-performance comparison has not begun.
 
 **Direction established:** 2026-09-03
+
+**Cooperative-memory realignment:** 2026-09-09, Unit 4A.1. This approved documentation revision
+supersedes the earlier single-agent-first priority. It does not revise historical evidence or
+authorize runtime implementation.
 
 This is the canonical roadmap for AI Village. It replaces the earlier split between a
 capability roadmap and a monitoring roadmap with one incremental research and engineering
@@ -17,7 +26,7 @@ The project began as a minimal multi-agent system built from raw provider APIs. 
 purpose is broader and more focused:
 
 > **AI Village is a controlled experimental platform for comparing memory architectures on
-> long-horizon model tasks.**
+> long-horizon tasks completed cooperatively by multiple models.**
 
 The village environment, monitoring code, and analysis layer support that purpose. They are
 not separate products that must all be completed at once.
@@ -28,16 +37,19 @@ not separate products that must all be completed at once.
 
 The primary question is:
 
-> How do different memory architectures affect model performance, reliability, and cost on
-> tasks that require information to remain useful over time?
+> How do different memory structures affect the ability of multiple models to cooperatively
+> complete long-horizon tasks, including retaining information, preserving decisions, resolving
+> disagreements, and coordinating work over time?
 
-The project will begin with external memory policies, progress from simple to structured
-approaches, and use the resulting trajectories as potential training data for learned memory
-behavior and parametric continual learning.
+The cooperating group is the primary experimental subject. Single-model and independent-agent
+runs are controls and diagnostic tools, chosen to answer explicit attribution questions. Memory
+comparisons hold the cooperating model roster and communication protocol fixed. Provider diversity
+can be studied separately rather than changing it silently with the memory condition.
 
-The first comparisons will isolate memory as much as practical. Multi-agent collaboration is
-retained as an important later environment, but single-agent experiments come first because
-they make memory effects easier to identify.
+Simple external-memory comparisons come first. Retrieval and consolidation can extend those
+baselines. Learned controllers and parametric continual learning remain optional later research
+approaches, justified by evidence and suitable training data. They do not delay basic cooperative
+memory experiments or define the project's entire research direction.
 
 ### 1.1 What counts as memory in this project
 
@@ -64,9 +76,16 @@ state transitions, outputs, and outcomes are the reliable process evidence.
 
 ---
 
-## 2. Current baseline
+## 2. Baseline and current evidence
 
-The repository currently contains:
+The Phase 3 certification baseline passed 501 tests and read-only inspection of 49 bundles with
+zero integrity issues. These are prior verification results. The village supports multi-model
+interaction, while the successful formal five-step pilot used one agent. Their live integration
+into a graded cooperative workflow remains future validation. Phase 4 has since begun with
+Unit 4C.1, which passed 513 offline tests. This is not a completed memory-policy contract.
+See the [certification report](phases/phase3/PHASE3_CERTIFICATION_REPORT.md) for limitations.
+
+The following is the historical 2026-09-03 Phase 1.5 baseline, not the current test inventory:
 
 - A sequential round-robin environment for Claude Haiku, GPT-4o-mini, and Gemini 2.5 Flash.
 - Shared conversation history and provider-specific API adapters.
@@ -79,10 +98,9 @@ The repository currently contains:
   `action_hallucination` detection.
 - 166 passing tests as of the 2026-09-03 Phase 1.5 closeout.
 
-This is a strong prototype baseline, not yet a reproducible research platform. The audit found
-gaps in cost accounting, roster configuration, session provenance, memory configuration,
-response parsing, and experimental controls. Those gaps are addressed before new memory
-architectures are added.
+At that checkpoint, the prototype audit found gaps in cost accounting, roster configuration,
+session provenance, memory configuration, response parsing, and experimental controls. Phases 1
+through 3 subsequently established the runtime, evidence, and task-protocol foundation. Replaceable memory and cooperative evaluation remain the next integration work.
 
 ### 2.1 Superseded Gemini decision
 
@@ -149,10 +167,10 @@ Horizons express dependency order, not calendar commitments.
 |---|---|---|---|
 | 1. Trustworthy foundation | Repair and stabilize the existing prototype | 0-1.5 | Existing behavior is reproducible and integrity defects found by live validation are repaired |
 | 2. Reproducible experiments | Define records, tasks, controls, and evaluation | 2-3 | A run can support a defensible policy comparison |
-| 3. External-memory baselines | Make memory replaceable and compare simple policies | 4-6 | Baseline policies have been tested in a controlled pilot |
+| 3. Cooperative memory baselines | Make memory replaceable, integrate cooperative tasks, and compare simple policies | 4-6 | A bounded cooperative comparison reports outcomes and limitations |
 | 4. Advanced external memory | Add retrieval, consolidation, and reflection | 7-8 | Advanced policies show validated value or documented limits |
-| 5. Learned memory behavior | Curate trajectories and train memory behavior | 9-11 | Learned and hybrid memory are evaluated on held-out tasks |
-| 6. Multi-agent and safety extensions | Study shared memory and collaboration effects | 12-13 | Memory effects are characterized in multi-agent settings |
+| 5. Optional learned memory behavior | Curate suitable trajectories and evaluate learned approaches when justified | 9-11 | Learned and hybrid approaches have separately scoped evidence |
+| 6. Advanced cooperation and safety | Extend established cooperative comparisons | 12-13 | Richer information boundaries and monitoring have evaluated evidence |
 
 ---
 
@@ -168,7 +186,8 @@ Horizons express dependency order, not calendar commitments.
 
 - Memory architecture comparison is the primary research direction.
 - The village is the execution environment.
-- Monitoring and multi-agent comparison are supporting or later research tracks.
+- Cooperative memory comparison is primary under the 2026-09-09 realignment. Monitoring supports evaluation.
+  The earlier direction placed multi-agent comparison later and is superseded.
 - External memory and parametric continual learning are treated as distinct stages.
 - Gemini is restored as an allowed provider under prepaid billing controls.
 - Earlier scope and handoff documents are retained as historical records.
@@ -269,7 +288,7 @@ valid summary and completion forms remain supported. The full regression suite p
 - Changes intended to force autonomous agents to behave differently
 - Re-running the nine-session paid experiment
 
-**Evidence:** `POEM_MEMORY_SEQUENCE_REPORT.md` records the live failures and their implications.
+**Evidence:** [POEM_MEMORY_SEQUENCE_REPORT.md](archive/phase1/POEM_MEMORY_SEQUENCE_REPORT.md) records the live failures and their implications.
 
 ---
 
@@ -287,7 +306,7 @@ one empty-response defect was repaired and the batch was restarted from clean is
 All restarted bundles passed inspection, 309 of 309 model operations reached terminal events, and
 the full regression suite passed 250 tests. The live evidence confirms the recorder while exposing
 pre-Phase-3 gaps in task-semantic prompting, artifact lineage, completion liveness, and shutdown
-budgeting. See `PHASE2_LIVE_REPLICATION_REPORT.md`.
+budgeting. See [PHASE2_LIVE_REPLICATION_REPORT.md](archive/phase2/PHASE2_LIVE_REPLICATION_REPORT.md).
 
 **Objective:** Record enough information to reconstruct a run and later convert its memory
 behavior into evaluation or training examples.
@@ -347,7 +366,7 @@ incremental implementation units and the legacy boundary for all 27 existing log
 
 Phase 2 also provides one narrow read-only bundle inspector with stable findings and a local CLI.
 A general rule registry, validation profiles, batch catalog, migration engine, and external
-artifact adapters are deliberately deferred. `PHASE2_SESSION_TRAJECTORY_SCOPE.md` records the
+artifact adapters are deliberately deferred. [PHASE2_SESSION_TRAJECTORY_SCOPE.md](archive/phase2/PHASE2_SESSION_TRAJECTORY_SCOPE.md) records the
 future framework shape and the concrete conditions that would justify it.
 
 **Non-goals:** Building a data warehouse, live dashboard, or model judge.
@@ -355,7 +374,7 @@ future framework shape and the concrete conditions that would justify it.
 ### Phase 3: Task and evaluation protocol
 
 **Experimental certification:** Unit 6F satisfied all fifteen criteria on 2026-09-08.
-[The certification report](PHASE3_CERTIFICATION_REPORT.md) records 305 focused tests, 491 full-suite
+[The certification report](phases/phase3/PHASE3_CERTIFICATION_REPORT.md) records 305 focused tests, 491 full-suite
 tests, 54 compiled files, and 29 valid historical bundles with zero issues. A separate skeptical
 agent approved the gate evidence. No runtime or fixture changes were required. The local freeze,
 dirty-source limitations, absent live approvals, and unmeasured calibration difficulty are explicit.
@@ -509,12 +528,15 @@ a grading method, and a documented held-out split.
 
 ---
 
-## 7. Horizon 3: External-memory baselines
+## 7. Horizon 3: Cooperative memory baselines
 
 ### Phase 4: Common memory-policy contract
 
-**Objective:** Make memory policy replaceable through configuration while keeping the agent and
-task environment stable.
+**Status:** Complete under the approved offline gate on 2026-09-10. See the
+[Unit 4E audit](phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md).
+
+**Objective:** Make memory policy replaceable within the cooperative village while keeping the
+model roster, task, communication rules, and environment controls stable.
 
 **Conceptual operations:**
 
@@ -537,16 +559,42 @@ than silently approximated.
 - The recorder logs operations without changing their behavior.
 - Storage format remains an implementation detail behind the policy contract.
 
-**Acceptance gate:** The same task and model configuration can run under two trivial policies by
-changing only the memory-policy configuration. Their operations are visible in the shared event
-schema, and existing historical memory can be loaded through a compatibility adapter.
+**Acceptance gate:** Offline multi-agent integration runs the same concrete task, model roster,
+communication rules, and budgets under the current structured-memory adapter and no persistence.
+Only policy configuration changes, apart from fresh identities and isolated roots. Evidence ties
+retrieval and writes to the correct personal/shared owners and sources. Historical memory loads
+through the adapter, and ordinary interactive use remains available. This proves interface
+correctness, not policy performance. Discussion/submission integration belongs to Phase 5A.
 
 **Non-goals:** Vector search, learned retrieval, or a universal abstraction for hypothetical
 future memory systems.
 
-### Phase 5: Baseline memory policies
+### Phase 5: Cooperative protocol, baselines, and task coverage
 
-**Objective:** Implement a small progression from no persistence to structured persistence.
+**Objective:** Connect cooperative task execution to attributable evaluation, then establish simple
+memory alternatives and tasks that make retained information consequential. Each subunit requires
+its own reviewed scope. Paid validation requires a separate bounded plan and approval.
+
+#### Phase 5A: Cooperative task protocol
+
+Define how discussion, proposals, reviews, revisions, and approvals coexist in the same task.
+Keep discussion distinct from artifact submissions. Preserve strict whole-message artifact capture,
+source-bound reuse, candidate-hash approvals, and independent runtime and evaluated outcomes.
+Choose the communication rules explicitly before implementation and hold them fixed across memory
+conditions. Preserve the ordinary real-time village and optional user participation. Formal
+comparisons remain autonomous unless participation is explicitly controlled in every condition.
+
+**Acceptance gate:** Offline multi-agent tests demonstrate discussion followed by submission,
+review, revision, and approval. Discussion cannot become an accepted artifact accidentally, and
+candidate changes invalidate stale approvals. A separately approved bounded live integration
+validates the cooperative path with exact artifact, lineage, grading, and termination evidence.
+Investigate the Phase 3 closure limitation without weakening acceptance or requiring every task to
+succeed. Do not claim live integration from fake-provider tests alone.
+
+#### Phase 5B: Simple memory baselines
+
+Implement the following alternatives incrementally through the Phase 4 contract. Reuse its
+no-persistence and current-memory implementations where applicable rather than duplicating them.
 
 **Condition A, no persistent memory:**
 
@@ -578,22 +626,47 @@ future memory systems.
 
 - Apply the same maximum memory contribution to model context or report deviations.
 - Account for summary and consolidation calls as part of policy cost.
-- Keep task prompts and agent personas constant.
+- Keep concrete tasks, cooperating model roster, personas, communication rules, and budgets fixed.
+- Distinguish representation (transcript, summary, structured records) from placement (personal,
+  shared, or both). Hold placement fixed where meaningful, or declare a separate experimental
+  factor. No persistence is the explicit absence control. Do not attribute a combined change to
+  representation alone.
 - Do not let a policy receive grader feedback unless that feedback is part of every condition.
 
-**Acceptance gate:** All four policies complete the same smoke task and at least one long-horizon
-fixture. State transitions and costs are inspectable. Policy-specific tests cover persistence,
-retrieval selection, reset behavior, malformed state, and budget boundaries.
+**Acceptance gate:** All four policies execute the same cooperative smoke protocol with inspectable
+state transitions and costs. Policy-specific tests cover ownership, persistence, selection, reset,
+malformed state, and budget boundaries. Valid execution and honest failure reporting are required,
+not universal task success. Phase 5C adds the longer task coverage before Phase 6 comparisons.
 
-### Phase 6: Pilot comparison
+#### Phase 5C: Cooperative task coverage
 
-**Objective:** Test the experimental system before scaling data collection.
+Author development tasks with information distributed between agents, delayed recall, handoffs,
+retained decisions, rejected or superseded options, and unresolved disagreements. Make those facts
+matter to later evaluated work across stages or sessions. Longer duration alone is insufficient.
+Declare dependencies and context limits that prevent the entire problem from remaining trivially
+visible. Separate allowed artifact information from facts that must survive through memory.
+
+The poem and community-garden tasks remain infrastructure probes. Preserve frozen Phase 3 fixtures
+and historical outcomes. Scope new fixture catalogs and split boundaries explicitly, without
+inspecting or tuning against held-out results.
+
+**Acceptance gate:** At least one longer cooperative development fixture runs through the integrated
+protocol, with predetermined task metrics and criterion-level evidence. Document which dependencies
+exercise memory and cooperation, how context and artifact access affect difficulty, and what the
+fixture does not measure. Freeze evaluation rules and non-overlapping splits before comparison.
+
+### Phase 6: Bounded cooperative comparison
+
+**Objective:** Compare simple memory structures in a cooperating group before advanced memory
+mechanisms or larger collection. The primary conditions use multiple models working together.
 
 **Pilot shape:**
 
 - One or two task families
 - A small, predeclared number of trials
-- All four baseline policies
+- All four baseline policies under a fixed cooperating roster and communication protocol
+- Single-model and independent-agent controls where they answer predeclared attribution questions
+- Explicit resource accounting for controls with different numbers of models
 - At least one primary task metric
 - Memory quality and cost as secondary metrics
 - Manual inspection of a sample of memory operations and failures
@@ -607,9 +680,11 @@ retrieval selection, reset behavior, malformed state, and budget boundaries.
 - Is variation between repeated trials larger than variation between policies?
 - Which schema fields or task instructions remain ambiguous?
 
-**Acceptance gate:** The pilot either produces a credible policy difference or documents why the
-current protocol cannot detect one. Protocol changes are made before larger collection, and pilot
-runs are not silently relabeled as held-out evaluation data.
+**Acceptance gate:** A predeclared bounded cooperative comparison reports task outcomes, failures,
+memory evidence, costs, and uncertainty, including null or inconclusive differences. A policy win
+is not required. Interpret variation and control limitations before attributing differences to
+memory. Protocol changes precede larger collection, and pilot runs are never silently relabeled
+as held-out evaluation data.
 
 **Non-goals:** Publication-level conclusions or tuning policies against the held-out split.
 
@@ -670,7 +745,10 @@ memory using the same long-horizon tasks. The project reports both gains and inf
 
 ---
 
-## 9. Horizon 5: Learned memory behavior
+## 9. Horizon 5: Optional learned memory behavior
+
+These phases require a separate decision based on earlier cooperative-memory evidence. Training
+is one possible extension, not a prerequisite for studying alternative memory structures.
 
 ### Phase 9: Curate trajectory data
 
@@ -765,14 +843,17 @@ cost, and variance rather than final-task accuracy alone.
 
 ---
 
-## 10. Horizon 6: Multi-agent and safety extensions
+## 10. Horizon 6: Advanced cooperation and safety extensions
 
-### Phase 12: Shared and private multi-agent memory
+### Phase 12: Advanced cooperative memory questions
 
-**Objective:** Test how memory architecture behaves when information and responsibility are
-distributed across agents.
+**Objective:** Extend the basic shared/private ownership and cooperative comparisons already
+established in Phases 4 through 6. This is not the entry point for multi-model memory research.
+Richer access control, subgroup memory, handoff strategies, and provider-diversity interactions
+require their own scopes. Relevant questions may be brought forward after the baseline comparison
+without first implementing optional learned-memory phases.
 
-**Conditions:**
+**Candidate factors, varied separately where practical:**
 
 - Personal memory only
 - Shared memory only
@@ -835,14 +916,14 @@ The earlier work is retained, but its priority changes.
 | Full tool registry and multi-step tools | Deferred until a selected task requires them |
 | Browser automation | Deferred until a selected task requires interactive browsing |
 | Vector-backed memory | Phase 7 retrieval-based memory |
-| Shared memory with access control | Phase 12 multi-agent memory |
+| Shared/private memory and access control | Basic ownership in Phase 4 and cooperative baselines in Phases 5-6, richer access control in Phase 12 |
 | Judgment-tier collaboration detectors | Phase 13 after labeled evaluation design |
-| Independent versus tandem comparison | Phase 12 as a control for multi-agent memory |
+| Independent versus tandem comparison | Phase 6 attribution controls, with richer extensions in Phase 12 |
 | Monitoring dashboard | Optional analysis presentation after measurements stabilize |
 | External real-world actions | Outside the current research sequence |
 
-`RECONCILIATION.md`, `STEP2_SCOPE.md`, `STEP3_SCOPE.md`, `STEP4_KICKOFF.md`,
-`AIVillage_ClaudeCode_Handoff.md`, and `AIVillage_Monitoring_Schema.md` remain point-in-time
+[RECONCILIATION.md](archive/monitoring/RECONCILIATION.md), [STEP2_SCOPE.md](archive/monitoring/STEP2_SCOPE.md), [STEP3_SCOPE.md](archive/monitoring/STEP3_SCOPE.md), [STEP4_KICKOFF.md](archive/monitoring/STEP4_KICKOFF.md),
+[AIVillage_ClaudeCode_Handoff.md](archive/monitoring/AIVillage_ClaudeCode_Handoff.md), and [AIVillage_Monitoring_Schema.md](archive/monitoring/AIVillage_Monitoring_Schema.md) remain point-in-time
 records. Where they conflict with this roadmap, this roadmap governs future work.
 
 ---
@@ -870,27 +951,39 @@ maker's conclusion.
 
 ## 13. Immediate next action
 
-The user accepted the completed historical workload repeat on 2026-09-08. Phase 3 testing is closed
-with the documented intermittent Gemini empty-text limitation. Review the final repository audit
-and exact commit plan, commit the approved Phase 3 baseline, then prepare push readiness and the
-local external handoff report. No further paid run is needed for this testing scope.
+Unit 4D.B integrates no persistence into the ordinary and formal runtime. Both policies record
+schema 1.8.0 / memory-evidence 1.1. Structured memory remains the default. No persistence keeps
+conversation history and authorized prior artifacts while skipping persistence-related shutdown.
+Matched offline two-model sessions verify task, model, budget, revision lineage and candidate-approval
+invariants, along with private/shared ownership and unchanged inherited files under no persistence.
+Unit 4E acceptance verification passed 424 focused tests, 682 full-suite tests and compilation of
+57 Python files. All 49 certified bundles remain valid and unchanged. Four archived diagnostic
+bundles also remain readable with unchanged bytes, including one known invalid interrupted operation.
+See the [acceptance audit](phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) for the full matrix and limits.
 
-Phase 4 remains blocked until the separate pre-Phase-4 release gate is satisfied. Push and external
-transmission require separate approval. See `PHASE3_COMMIT_PLAN.md` for the proposed file boundaries.
+Next, finish approved repository stabilization and review a commit plan before Phase 4 closure.
+The final live compatibility rerun is user-accepted. Its isolated Gemini empty-text response remains
+unexplained. Phase 5A's cooperative discussion/submission design follows closure. SDK responses were mocked in the
+Phase 4 integration checks, so acceptance establishes runtime contract correctness rather than live
+cooperation or memory performance. Phase 5 implementation, paid runs and commits require separate
+authorization. The Phase 4 work remains in the dirty worktree.
+Controlled memory loss and per-agent backup policies remain future cooperative research conditions,
+with explicitly declared switching, provenance, and cost rules. No silent fallback is implemented.
+Use the [documentation index](README.md) for current guidance, Phase 3 evidence, and archived records.
 
 ### Post-certification stabilization checkpoint (2026-09-08)
 
 The approved bounded cleanup is complete. The obsolete generic grader was retired, all ten
 aggregation/evidence tests were preserved on maintained grading, caches were removed, and normal
 memory was untracked without changing its local bytes. Re-verification passed 491 tests and all
-29 historical inspections. See `PHASE3_STABILIZATION_REPORT.md`. The requested historical
+29 historical inspections. See [PHASE3_STABILIZATION_REPORT.md](phases/phase3/PHASE3_STABILIZATION_REPORT.md). The requested historical
 end-of-phase workload rerun is scoped separately from the formal Phase 3 gate. Paid execution,
 commit preparation, and the remaining pre-Phase-4 release steps are still pending.
 
 The approved post-cleanup historical-workload rerun stopped after five of fifteen sessions on
 2026-09-08. All five bundles are valid, but Gemini empty-text responses caused an agent-failure
 stop. Reconciled cost is $0.1209903. A legacy study-level accounting gap omitted that stopped
-session from its aggregate total. See `PHASE3_LIVE_REPLICATION_REPORT.md`. No retry or repair is
+session from its aggregate total. See [PHASE3_LIVE_REPLICATION_REPORT.md](phases/phase3/PHASE3_LIVE_REPLICATION_REPORT.md). No retry or repair is
 authorized by those results alone. The formal Phase 3 gate and incomplete workload rerun remain
 distinct, and the pre-Phase-4 release gate remains open.
 
@@ -913,7 +1006,7 @@ All fifteen new bundles and the prior 34 passed inspection with zero issues. Nor
 all 277 pre-cleanup evidence hashes are unchanged. The source fingerprint matched throughout
 execution. Reports changed only afterward, and `git diff --check` passed.
 
-See `PHASE3_LIVE_REPLICATION_REPORT.md` for exact plan, run IDs, costs, response diagnostics, and
+See [PHASE3_LIVE_REPLICATION_REPORT.md](phases/phase3/PHASE3_LIVE_REPLICATION_REPORT.md) for exact plan, run IDs, costs, response diagnostics, and
 limitations. The historical workload is complete. This does not establish poem quality or memory-policy
 performance. The last full offline suite remains 501 passed. Commit preparation and the remaining
 pre-Phase-4 release checkpoints remain pending. No further paid run is authorized by these results.

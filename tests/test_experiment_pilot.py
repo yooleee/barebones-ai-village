@@ -26,7 +26,6 @@ from experiment.schema import EvaluationStatus
 from village.agent import Agent, AgentResponse, ResponseFormat, get_prompt_template_hash
 from village.chat_room import TerminationReason
 from village.config import load_config
-from village.memory import select_context_references
 from experiment.schema import ModelOperationPurpose
 
 
@@ -135,8 +134,12 @@ class _ScriptedPilotAgent(Agent):
         retry_attempt=1,
         include_completion=True,
         response_instruction=None,
+        memory_contribution=None,
     ):
         """Return one scripted response through the ordinary recording contract."""
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+        )
         is_conversation = purpose is ModelOperationPurpose.CONVERSATION
         rendered_context = task_context if is_conversation else None
         system_prompt = self.build_system_prompt(
@@ -144,6 +147,7 @@ class _ScriptedPilotAgent(Agent):
             personal_memory,
             shared_memory,
             task_context=rendered_context,
+            memory_contribution=contribution,
             include_completion=is_conversation and include_completion,
             response_instruction=(
                 response_instruction if is_conversation else None
@@ -183,19 +187,15 @@ class _ScriptedPilotAgent(Agent):
         else:
             message = "DECISION: none"
 
-        memory_references = select_context_references(
-            self.name,
-            personal_memory,
-            shared_memory,
-            window=self.memory_history_window,
-            memory_root=self._memory_root,
-        )
+        memory_references = contribution.references
         operation_id = self._start_model_operation(
             purpose=purpose,
             retry_attempt=retry_attempt,
             input_messages=history,
             system_prompt=system_prompt,
             memory_item_references=memory_references,
+            memory_rendered_bytes=contribution.rendered_bytes,
+            memory_contribution=contribution,
         )
         self._finish_model_operation(
             operation_id,

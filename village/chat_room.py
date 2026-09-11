@@ -84,17 +84,6 @@ from village.config import Config
 LOGS_BASE_DIR = Path("logs")
 
 
-def _canonical_json_size(value: object) -> int:
-    """Return deterministic UTF-8 bytes for one JSON-compatible memory state."""
-    return len(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
-
 
 class TerminationReason(str, Enum):
     """Classify why a session stopped at the orchestration boundary.
@@ -503,11 +492,12 @@ class ChatRoom:
         agents: List of Agent subclass instances in turn order.
         cost_controller: CostController instance for budget tracking.
         config: Top-level Config dataclass for session parameters.
-        memories: Structured memory dict with "personal" and "shared" keys.
+        memories: Optional legacy dictionary, used only when memory_context is absent.
         recorder: Optional durable experiment bundle recorder.
         task_context: Optional authoritative context when no recorder supplies it.
         memory_root: Optional root for every shutdown memory write.
         log_root: Optional root for the legacy JSONL transcript.
+        memory_context: Validated startup snapshot, or None for direct-construction compatibility.
 
     Why:
         ChatRoom is intentionally thin — it coordinates calls to the other
@@ -521,16 +511,46 @@ class ChatRoom:
         agents: list[Agent],
         cost_controller: CostController,
         config: Config,
-        memories: dict,
+        memories: dict | None = None,
         recorder: RunBundleRecorder | None = None,
         task_context: str | None = None,
         memory_root: str | Path | None = None,
         log_root: str | Path | None = None,
+        memory_context: memory_module.StructuredMemoryContext | memory_module.NoPersistenceMemoryContext | None = None,
     ) -> None:
         self._agents = agents
         self._cost = cost_controller
         self._config = config
-        self._memories = memories
+        self._memory_failed = False
+        self._memory_context = None
+        self._memory_context_error = None
+        try:
+            self._memory_context = memory_context
+            if self._memory_context is None:
+                if memories is None:
+                    raise memory_module.MemoryContextError(
+                        "An initialized policy or explicit legacy memory is required.",
+                    )
+                self._memory_context = memory_module.StructuredMemoryContext(
+                    [agent.name for agent in agents], memories,
+                    window=config.cost_controls.memory_history_window, memory_root=memory_root,
+                )
+            configured_identity = (config.experiment.memory_policy_name, config.experiment.memory_policy_version)
+            selected_type = memory_module.resolve_memory_policy(*configured_identity)
+            if (not isinstance(self._memory_context, selected_type)
+                    or self._memory_context.policy_identity != configured_identity):
+                raise memory_module.MemoryContextError("Supplied memory policy differs from configuration.")
+            if recorder is not None and (
+                recorder.manifest.memory.policy_name, recorder.manifest.memory.policy_version
+            ) != configured_identity:
+                raise memory_module.MemoryContextError("Recorded memory policy differs from configuration.")
+            self._memory_context.check_session(
+                [agent.name for agent in agents], window=config.cost_controls.memory_history_window,
+                memory_root=memory_root,
+            )
+        except memory_module.MemoryContextError as exc:
+            # Defer propagation until run() can preserve terminal evidence and close logs.
+            self._memory_context_error = exc
         self._recorder = recorder
         self._memory_root = (
             Path(memory_root) if memory_root is not None else None
@@ -641,8 +661,6 @@ class ChatRoom:
         *,
         history: list[dict],
         goal: str,
-        personal_memory: dict | None = None,
-        shared_memory: dict | None = None,
         purpose: ModelOperationPurpose = ModelOperationPurpose.CONVERSATION,
         retry_attempt: int = 1,
     ) -> AgentResponse | None:
@@ -652,8 +670,6 @@ class ChatRoom:
             agent: Provider adapter making the model call.
             history: Messages supplied to the adapter.
             goal: Goal string supplied to prompt construction.
-            personal_memory: Optional personal memory for a conversation turn.
-            shared_memory: Optional shared memory for a conversation turn.
 
         Returns:
             The successful AgentResponse, or None when the pre-call budget gate
@@ -668,6 +684,18 @@ class ChatRoom:
             self._record_budget_rejection(agent.name, purpose, "purpose_bucket")
             return None
 
+        if self._memory_context_error is not None:
+            raise self._memory_context_error
+        is_conversation = purpose is ModelOperationPurpose.CONVERSATION
+        contribution = (
+            memory_module.observed_retrieval(
+                lambda: self._memory_context.retrieve(agent.name), agent.name, self._recorder,
+            ) if is_conversation
+            else memory_module.prepare_memory_contribution(
+                agent.name, None, None, window=self._config.cost_controls.memory_history_window,
+                memory_root=self._memory_root,
+            )
+        )
         task_context = (
             self._conversation_task_context(agent)
             if purpose is ModelOperationPurpose.CONVERSATION
@@ -678,16 +706,15 @@ class ChatRoom:
             if purpose is ModelOperationPurpose.CONVERSATION
             else None
         )
-        include_completion = self._artifact_role is None
+        include_completion = is_conversation and self._artifact_role is None
         if self._cost.formal_budget_enabled:
             measured = agent.measure_context_bytes(
                 history,
                 goal,
-                personal_memory,
-                shared_memory,
                 task_context=task_context,
                 include_completion=include_completion,
                 response_instruction=response_instruction,
+                memory_contribution=contribution,
             )
             if not self._cost.context_within_budget(
                 measured.total_bytes, measured.memory_bytes
@@ -696,6 +723,7 @@ class ChatRoom:
                     agent.name,
                     purpose,
                     "context_or_memory_bytes",
+                    memory_operation_id=contribution.operation_id,
                     component_bytes={
                         "total": measured.total_bytes,
                         "fixed_instructions": measured.fixed_instruction_bytes,
@@ -709,13 +737,12 @@ class ChatRoom:
         response = agent.generate(
             history=history,
             goal=goal,
-            personal_memory=personal_memory,
-            shared_memory=shared_memory,
             task_context=task_context,
             purpose=purpose,
             retry_attempt=retry_attempt,
             include_completion=include_completion,
             response_instruction=response_instruction,
+            memory_contribution=contribution,
         )
         if not response.usage_accounted:
             self._cost.record(
@@ -778,6 +805,7 @@ class ChatRoom:
         reason: str,
         *,
         component_bytes: dict[str, int] | None = None,
+        memory_operation_id: str | None = None,
     ) -> None:
         """Persist one deterministic pre-call rejection when recording is active."""
         if self._recorder is None:
@@ -796,6 +824,7 @@ class ChatRoom:
                 ),
                 "reason": reason,
                 "component_bytes": component_bytes,
+                "memory_operation_id": memory_operation_id,
             },
             actor_id=agent_id,
         )
@@ -1180,12 +1209,54 @@ class ChatRoom:
                 ),
                 shutdown_stages=shutdown_results,
                 error_summary=(
-                    "Runtime terminated with an error."
+                    ("Unexpected memory context failure." if self._memory_failed
+                     else "Runtime terminated with an error.")
                     if state.termination_reason is TerminationReason.ERROR
                     else None
                 ),
             )
         )
+
+    def _record_memory_failure(self, error: memory_module.MemoryContextError) -> None:
+        """Preserve an unexpected memory failure without retrying or writing memory.
+
+        Args:
+            error: Locally classified validation, retrieval, or recipient failure.
+
+        Why:
+            A memory failure changes the experimental condition. Stop model work but
+            still finalize available evidence unless the recorder itself has failed.
+        """
+        self._memory_failed = True
+        if memory_module.strict_memory_evidence(self._recorder):
+            return  # Operations have their own evidence. Binding errors remain runtime errors.
+        if isinstance(error, memory_module.MemoryWriteError):
+            return  # The policy already published the specific write failure.
+        if self._recorder is not None:
+            try:
+                self._recorder.record_event(
+                    EventType.MEMORY_OPERATION,
+                    {
+                        "operation_type": "retrieve",
+                        "purpose": "conversation_context",
+                        "failure_stage": (
+                            "snapshot" if self._memory_context_error is error else "retrieve"
+                        ),
+                        "scope": "session",
+                        "status": "failed",
+                        "memory_policy": {
+                            "name": self._config.experiment.memory_policy_name,
+                            "version": self._config.experiment.memory_policy_version,
+                        },
+                        "exception_category": type(error).__name__,
+                        "safe_message": "Unexpected memory context failure. Further model calls and memory writes stopped.",
+                        "related_model_operation_ids": [],
+                    },
+                    actor_id=error.recipient_id,
+                )
+            except RecorderError:
+                self._recording_blocked = True
+                raise
 
     def _record_shutdown_stage(
         self,
@@ -1254,14 +1325,16 @@ class ChatRoom:
                             stage,
                             ShutdownStageStatus.SKIPPED,
                             actor_id=agent.name,
-                            reason="Shutdown did not reach this agent's stage.",
+                            reason=("Shutdown stopped after memory context failure." if self._memory_failed
+                                    else "Shutdown did not reach this agent's stage."),
                         )
             instances = self._shutdown_results[stage]
             if not instances:
                 self._record_shutdown_stage(
                     stage,
                     ShutdownStageStatus.SKIPPED,
-                    reason="Shutdown did not reach this stage.",
+                    reason=("Shutdown stopped after memory context failure." if self._memory_failed
+                                else "Shutdown did not reach this stage."),
                 )
                 instances = self._shutdown_results[stage]
 
@@ -1322,128 +1395,67 @@ class ChatRoom:
             Keeping write observation beside the existing save call distinguishes
             model generation success from durable memory success.
         """
-        before = self._memories.get("personal", {}).get(agent.name) or {
-            "session_count": 0,
-            "reflections": [],
-        }
-        after = {
-            **before,
-            "session_count": session_count,
-            "reflections": [*before.get("reflections", []), reflection],
-        }
-        growth = max(
-            0,
-            _canonical_json_size(after) - _canonical_json_size(before),
+        return self._write_memory(
+            scope="personal", owner_id=agent.name, entries=[reflection],
+            session_count=session_count, related_model_operation_ids=related_model_operation_ids,
         )
-        if not self._cost.memory_state_growth_remaining(growth):
-            self._record_shutdown_stage(
-                ShutdownStage.PERSONAL_MEMORY_WRITE,
-                ShutdownStageStatus.SKIPPED,
-                actor_id=agent.name,
-                reason="Persistent memory growth budget exhausted.",
-                related_model_operation_ids=related_model_operation_ids,
-            )
-            return False
-        try:
-            memory_module.save_personal(
-                agent.name,
-                reflection,
-                session_count,
-                recorder=self._recorder,
-                related_model_operation_ids=related_model_operation_ids,
-                memory_root=self._memory_root,
-            )
-        except RecorderError:
-            raise
-        except Exception as exc:
-            self._record_shutdown_stage(
-                ShutdownStage.PERSONAL_MEMORY_WRITE,
-                ShutdownStageStatus.FAILED,
-                actor_id=agent.name,
-                reason=f"{type(exc).__name__}: {str(exc)[:300]}",
-                related_model_operation_ids=related_model_operation_ids,
-            )
-            show_error(f"Failed to save memory for {agent.display_name}: {exc}")
-            return False
-        self._record_shutdown_stage(
-            ShutdownStage.PERSONAL_MEMORY_WRITE,
-            ShutdownStageStatus.COMPLETED,
-            actor_id=agent.name,
-            related_model_operation_ids=related_model_operation_ids,
-        )
-        self._cost.record_memory_state_growth(growth)
-        self._memories.setdefault("personal", {})[agent.name] = after
-        return True
 
     def _save_shared_memory(
-        self,
-        decisions: list[dict],
-        session_count: int,
-        *,
+        self, decisions: list[dict], session_count: int, *,
         related_model_operation_ids: list[str],
     ) -> bool:
-        """Persist shared decisions and record their shutdown-stage result.
-
-        Args:
-            decisions: Existing shared-memory decision entries.
-            session_count: Current cross-memory session number.
-            related_model_operation_ids: Calls that produced or merged decisions.
-
-        Returns:
-            True after a successful write, otherwise False.
-
-        Why:
-            Shared output can be missing despite a normal runtime termination.
-            This wrapper makes durable success, failure, and later skips explicit.
-        """
-        before = self._memories.get("shared") or {
-            "session_count": 0,
-            "decisions": [],
-        }
-        after = {
-            **before,
-            "session_count": session_count,
-            "decisions": [*before.get("decisions", []), *decisions],
-        }
-        growth = max(
-            0,
-            _canonical_json_size(after) - _canonical_json_size(before),
-        )
-        if not self._cost.memory_state_growth_remaining(growth):
-            self._record_shutdown_stage(
-                ShutdownStage.SHARED_MEMORY_WRITE,
-                ShutdownStageStatus.SKIPPED,
-                reason="Persistent memory growth budget exhausted.",
-                related_model_operation_ids=related_model_operation_ids,
-            )
-            return False
-        try:
-            memory_module.save_shared(
-                decisions,
-                session_count,
-                recorder=self._recorder,
-                related_model_operation_ids=related_model_operation_ids,
-                memory_root=self._memory_root,
-            )
-        except RecorderError:
-            raise
-        except Exception as exc:
-            self._record_shutdown_stage(
-                ShutdownStage.SHARED_MEMORY_WRITE,
-                ShutdownStageStatus.FAILED,
-                reason=f"{type(exc).__name__}: {str(exc)[:300]}",
-                related_model_operation_ids=related_model_operation_ids,
-            )
-            show_error(f"Failed to save shared memory: {exc}")
-            return False
-        self._record_shutdown_stage(
-            ShutdownStage.SHARED_MEMORY_WRITE,
-            ShutdownStageStatus.COMPLETED,
+        """Persist shared observations through the same budgeted policy transition."""
+        return self._write_memory(
+            scope="shared", entries=decisions, session_count=session_count,
             related_model_operation_ids=related_model_operation_ids,
         )
-        self._cost.record_memory_state_growth(growth)
-        self._memories["shared"] = after
-        return True
+
+    def _write_memory(
+        self, *, scope: str, entries: list[dict], session_count: int,
+        related_model_operation_ids: list[str], owner_id: str | None = None,
+    ) -> bool:
+        """Supply environment budgets and record the policy's shutdown outcome.
+
+        Args:
+            scope: Personal or shared namespace.
+            entries: Accepted shutdown observations.
+            session_count: Current session number.
+            related_model_operation_ids: Producer calls for these observations.
+            owner_id: Personal recipient, absent for shared state.
+
+        Returns:
+            False for budget rejection, True for confirmed persistence.
+
+        Why:
+            The environment owns lifecycle and budget decisions, while the policy
+            owns state construction and persistence. Unexpected failures stop shutdown.
+        """
+        stage = (ShutdownStage.PERSONAL_MEMORY_WRITE if scope == "personal"
+                 else ShutdownStage.SHARED_MEMORY_WRITE)
+        try:
+            result = self._memory_context.write(
+                scope=scope, owner_id=owner_id, entries=entries, session_count=session_count,
+                authorize=self._cost.memory_state_growth_remaining,
+                account=self._cost.record_memory_state_growth,
+                recorder=self._recorder,
+                related_model_operation_ids=related_model_operation_ids,
+            )
+        except memory_module.MemoryWriteError as exc:
+            self._record_shutdown_stage(
+                stage, ShutdownStageStatus.FAILED, actor_id=owner_id,
+                reason=f"Memory write {exc.result.outcome}. Persistence: {exc.result.persistence}.",
+                related_model_operation_ids=related_model_operation_ids,
+            )
+            raise
+        accepted = result.outcome == "completed"
+        self._record_shutdown_stage(
+            stage, ShutdownStageStatus.COMPLETED if accepted else ShutdownStageStatus.SKIPPED,
+            actor_id=owner_id,
+            reason=None if accepted else ("Memory policy declined retention." if result.outcome == "policy_declined"
+                                          else "Persistent memory growth budget exhausted."),
+            related_model_operation_ids=related_model_operation_ids,
+        )
+        return accepted
 
     def run(self, initial_goal: str) -> SessionState:
         """
@@ -1502,11 +1514,18 @@ class ChatRoom:
         show_info(f"Logging session to {log_path}")
 
         try:
+            if self._memory_context_error is not None:
+                raise self._memory_context_error
             self._run_loop(state, log_file)
             self._record_missing_artifact_if_required()
         except RecorderError:
             self._recording_blocked = True
             state.termination_reason = TerminationReason.ERROR
+            raise
+        except memory_module.MemoryContextError as exc:
+            state.termination_reason = TerminationReason.ERROR
+            self._record_memory_failure(exc)
+            self._record_missing_artifact_if_required()
             raise
         except KeyboardInterrupt:
             state.termination_reason = TerminationReason.INTERRUPTED
@@ -1515,14 +1534,18 @@ class ChatRoom:
             state.termination_reason = TerminationReason.ERROR
             raise
         finally:
-            # Always close the legacy log and save memory, even if execution fails.
+            # Close logs on every exit. Unexpected memory errors suppress memory shutdown.
             log_file.close()
             try:
-                if not self._recording_blocked:
+                if not self._recording_blocked and not self._memory_failed:
                     self._shutdown(state)
             except RecorderError:
                 self._recording_blocked = True
                 state.termination_reason = TerminationReason.ERROR
+                raise
+            except memory_module.MemoryContextError as exc:
+                state.termination_reason = TerminationReason.ERROR
+                self._record_memory_failure(exc)
                 raise
             except KeyboardInterrupt:
                 state.termination_reason = TerminationReason.INTERRUPTED
@@ -1576,21 +1599,17 @@ class ChatRoom:
 
                 while error_count < max_error_count:
                     try:
-                        # Extract structured memory for this agent from the
-                        # memories dict. personal_memories is keyed by agent name;
-                        # shared_memory is the same for all agents.
-                        personal_memories = self._memories.get("personal", {})
                         response = self._generate_with_budget(
                             agent,
                             history=self._history,
                             goal=state.final_goal,
-                            personal_memory=personal_memories.get(agent.name),
-                            shared_memory=self._memories.get("shared"),
                             purpose=ModelOperationPurpose.CONVERSATION,
                             retry_attempt=error_count + 1,
                         )
                         break  # success — exit the retry loop immediately
                     except RecorderError:
+                        raise
+                    except memory_module.MemoryContextError:
                         raise
                     except BudgetGateError:
                         response = None
@@ -1821,9 +1840,9 @@ class ChatRoom:
 
     def _shutdown(self, state: SessionState) -> None:
         """
-        Run end-of-session cleanup by saving structured memories.
+        Run policy-requested memory maintenance or record explicit lifecycle skips.
 
-        The shutdown process has three passes:
+        When persistence shutdown is requested, the process has three passes:
         1. Personal summaries — each agent summarizes the session (structured format)
         2. Decision extraction — each agent lists concrete group decisions
         3. Consensus merger — one agent (cheapest) identifies decisions in 2+ lists
@@ -1845,17 +1864,19 @@ class ChatRoom:
         ):
             return
 
+        if not self._memory_context.requires_persistence_shutdown:
+            per_agent = {ShutdownStage.PERSONAL_SUMMARY, ShutdownStage.DECISION_EXTRACTION,
+                         ShutdownStage.PERSONAL_MEMORY_WRITE}
+            for stage in ShutdownStage:
+                actors = [agent.name for agent in self._agents] if stage in per_agent else [None]
+                for actor in actors:
+                    self._record_shutdown_stage(stage, ShutdownStageStatus.SKIPPED, actor_id=actor,
+                                                reason="Memory policy disables persistence shutdown.")
+            return
+
         # Use the highest active personal or shared count so one stale file cannot
         # cause a duplicate session number in another memory stream.
-        prior_session_counts = [0]
-        for agent in self._agents:
-            personal = self._memories.get("personal", {}).get(agent.name)
-            if personal:
-                prior_session_counts.append(personal.get("session_count", 0))
-        shared = self._memories.get("shared")
-        if shared:
-            prior_session_counts.append(shared.get("session_count", 0))
-        session_count = max(prior_session_counts) + 1
+        session_count = self._memory_context.next_session_count()
 
         # --- Pass 1: Personal structured summaries ---
         show_info("Generating memory summaries...")
@@ -1908,7 +1929,7 @@ class ChatRoom:
                     goal="Summarize this session for your memory.",
                     purpose=ModelOperationPurpose.PERSONAL_SUMMARY,
                 )
-            except RecorderError:
+            except (RecorderError, memory_module.MemoryContextError):
                 raise
             except Exception as exc:
                 self._record_shutdown_stage(
@@ -2062,7 +2083,7 @@ class ChatRoom:
                         decision_response.model_operation_ids
                     ),
                 )
-            except RecorderError:
+            except (RecorderError, memory_module.MemoryContextError):
                 raise
             except Exception as exc:
                 self._record_shutdown_stage(
@@ -2132,7 +2153,7 @@ class ChatRoom:
                         consensus_decisions = _parse_decisions(
                             merger_response.message
                         )
-                except RecorderError:
+                except (RecorderError, memory_module.MemoryContextError):
                     raise
                 except Exception as exc:
                     self._record_shutdown_stage(

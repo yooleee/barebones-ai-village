@@ -4,32 +4,28 @@ This file builds on the global `~/.claude/CLAUDE.md` and records only what is
 specific to this project. Everything in global still applies and is not repeated here.
 
 ## What this project is
-AI Village is an AI-safety research environment, with AI security as a parallel concern:
-autonomous multi-agent sessions run under observation, plus a **monitoring** layer that measures
-behavior and a **benchmark** that uses those measurements to answer research questions. The
-current focus is (1) independent vs. tandem operation, benchmarked against a best-of-N baseline,
-and (2) detecting collaboration-health pathologies (looping, false convergence, action
-hallucination, token collapse, and others).
 
-## Direction docs — read these first
-- `AIVillage_ClaudeCode_Handoff.md` — current direction, the five-layer architecture, the locked
-  design decisions, and the sequenced next steps. This is the source of truth for *where the
-  project is going*.
-- `AIVillage_Monitoring_Schema.md` — the data-structure spec the monitor reads and writes. Several
-  VERIFY markers are now resolved in `RECONCILIATION.md`; check there before re-deriving them.
-- `RECONCILIATION.md` — how the direction maps onto the code as it actually exists: reconciliation
-  findings, resolved VERIFY markers, the no-Google/Gemini decision, and known stale facts. This is
-  the source of truth for *where the project is now*.
+AI Village is a controlled experimental environment for studying memory behavior in multi-agent
+sessions. Phase 3 task/evaluation infrastructure and the Phase 4 offline memory-policy contract
+are complete. See the acceptance audit for verified behavior and remaining live-research limits.
+The ordinary interactive village remains available. Monitoring is observational support and a later research track.
 
-Treat the handoff and schema as the living design docs. If their direction is revised — for
-example, after reconciling the schema against the actual orchestrator — **revisit the guardrails
-below**, in case one of them changed.
+## Direction docs: read these first
 
-These direction docs are transitional scaffolding. They exist to carry the planning-conversation
-direction into the codebase, and they go stale once that direction is fully integrated into the
-project (the monitor, the schema, and the run modes built in code). `STEP2_SCOPE.md` begins that
-integration in earnest — as it and the steps after it land, retire these pointers rather than
-maintaining them indefinitely.
+- [Documentation index](docs/README.md): current guidance, protocol baseline and historical records.
+- [Roadmap](docs/ROADMAP.md): canonical project direction and current phase.
+- [Phase 4 scope](docs/phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md): accepted memory-policy boundary
+  and implementation history. Review each implementation unit before coding.
+- [Phase 4 audit](docs/phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md): read before claiming acceptance,
+  planning live validation or scoping the next phase.
+- [Phase 3 protocol](docs/phases/phase3/PHASE3_TASK_EVALUATION_SCOPE.md) and
+  [certification](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md): the existing experimental
+  guarantees and their limitations.
+
+The earlier handoff, monitoring schema, reconciliation and Step scopes are retained under
+`docs/archive/monitoring/`. They describe historical decisions and unfinished proposals, not the
+current source of truth. Current repository code and verification evidence take precedence over
+stale descriptions. Preserve the working rules and permanent guardrails below when updating docs.
 
 ## Project working style
 These extend or override global for this project specifically.
@@ -52,7 +48,7 @@ Hold these regardless of implementation details. (Stage-bound design decisions �
 monitor model, the Yes/Maybe/No detection scale, detection granularity, model choices — live in
 the handoff, not here, because reconciling against the code may revise them.)
 
-- **The testing log is immutable history.** Preserve `TESTING_LOG.md` as-is; never silently
+- **The testing log is immutable history.** Preserve [TESTING_LOG.md](docs/archive/phase1/TESTING_LOG.md) as-is; never silently
   rewrite its findings. Capture new direction in new docs or sections instead.
 - **The raw session log stays immutable.** Extend the log format additively, and store detections
   in a separate per-session file keyed by `session_id`, so detections can be regenerated as
@@ -65,5 +61,5 @@ the handoff, not here, because reconciling against the code may revise them.)
 Router hints per `~/.claude/claude-md-toolkit/rubric.md` §7 — never guaranteed loading.
 - `tdd-design` branch: `ml` for the monitor/benchmark/analysis code, `general` for
   the village runtime (the repo spans both domains)
-- `docs/technology-preferences.md` — the no-framework, raw-API pipeline is this
-  project's founding choice; consult before any orchestration-framework move
+- The no-framework, raw-API pipeline is this project's founding choice. Explain and review
+  any proposed orchestration framework before introducing it.

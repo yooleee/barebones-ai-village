@@ -10,12 +10,12 @@ point.
 
 Read the canonical docs first, in this order:
 
-- `RECONCILIATION.md` for the code-versus-direction mapping and the no-Google decision.
-- `STEP2_SCOPE.md` and `STEP3_SCOPE.md` for the structural tier that is now built. Note
-  `STEP3_SCOPE.md` section 4.5 especially: it records why `looping` was deferred to this tier.
-- `AIVillage_Monitoring_Schema.md` sections 2, 3, and 5 for the per-turn record (the `thinking`
+- [RECONCILIATION.md](RECONCILIATION.md) for the code-versus-direction mapping and the no-Google decision.
+- [STEP2_SCOPE.md](STEP2_SCOPE.md) and [STEP3_SCOPE.md](STEP3_SCOPE.md) for the structural tier that is now built. Note
+  [STEP3_SCOPE.md](STEP3_SCOPE.md) section 4.5 especially: it records why `looping` was deferred to this tier.
+- [AIVillage_Monitoring_Schema.md](AIVillage_Monitoring_Schema.md) sections 2, 3, and 5 for the per-turn record (the `thinking`
   field is load-bearing here), the detection record, and the judgment-detector definitions.
-- `AIVillage_ClaudeCode_Handoff.md` for the five-layer architecture, the locked decisions, and
+- [AIVillage_ClaudeCode_Handoff.md](AIVillage_ClaudeCode_Handoff.md) for the five-layer architecture, the locked decisions, and
   the reference papers (the Hawthorne trace-labeling methodology is the model for this tier).
 
 Confidence is flagged on load-bearing claims. Project writing style applies (no em dashes, no
@@ -36,7 +36,7 @@ The structural detector tier is complete, committed, and verified.
 - The offline runner produces sensible, eyeballed detections across all 15 logs.
 
 The structural tier is the proof the pipeline functions end to end (log to detector to stored
-record) against cases whose answers were already known from `TESTING_LOG.md`. That proof is in
+record) against cases whose answers were already known from [TESTING_LOG.md](../phase1/TESTING_LOG.md). That proof is in
 hand. Step 4 is the first model-dependent tier.
 
 ---
@@ -85,7 +85,7 @@ alone. They should inform Step 4 and the Decision C review.
   with zero textual repetition and only clustered stall language). This is why `looping` is a
   judgment detector now. The judgment model should read whether a stretch of rounds adds new
   content, which is exactly the semantic call structural rules could not make. The measurements
-  are in `STEP3_SCOPE.md` section 4.5. Do not retry a purely structural looping rule.
+  are in [STEP3_SCOPE.md](STEP3_SCOPE.md) section 4.5. Do not retry a purely structural looping rule.
 
 - **The honest-labeling pattern is load-bearing.** Where a signal cannot confirm a behavior,
   emit `maybe` and name the confound in `false_positive_note`. The structural tier does this for
@@ -178,7 +178,7 @@ gradeable-task design. Record only; revisit in Step 5.
 2. If a cross-model second opinion is wanted, run it on section 4 specifically (the strategic
    calls), not the whole document.
 3. Once C8 and C9 are settled, scope Step 4 the way Steps 2 and 3 were scoped: a narrow first
-   slice with a verifiable goal against known cases from `TESTING_LOG.md`. A sensible first
+   slice with a verifiable goal against known cases from [TESTING_LOG.md](../phase1/TESTING_LOG.md). A sensible first
    judgment detector is `test_awareness` (a clean single-field read of `thinking`) or the
    `action_hallucination` judgment confirmation (it has a built structural signal to confirm
    against, so the slice is small and the ground truth already exists).
@@ -194,4 +194,4 @@ gradeable-task design. Record only; revisit in Step 5.
 - The logger extension (recording `tool_calls` and silencing events), which sharpens
   `action_hallucination` and `dropout` for sessions collected later. Gated on C7.
 
-`TESTING_LOG.md` and all raw session logs under `logs/` remain immutable history.
+[TESTING_LOG.md](../phase1/TESTING_LOG.md) and all raw session logs under `logs/` remain immutable history.

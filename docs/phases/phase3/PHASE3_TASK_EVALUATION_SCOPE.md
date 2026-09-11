@@ -11,14 +11,14 @@ gate remain open. See [PHASE3_CERTIFICATION_REPORT.md](PHASE3_CERTIFICATION_REPO
 
 **Primary evidence:**
 
-- `README.md`
-- `ROADMAP.md`
-- `PHASE2_SESSION_TRAJECTORY_SCOPE.md`
-- `PHASE2_LIVE_REPLICATION_REPORT.md`
-- `POEM_REPLICATION_REPORT.md`
-- `POEM_MEMORY_SEQUENCE_REPORT.md`
-- `PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md`
-- `PHASE1_STABILIZATION_SCOPE.md`
+- [README.md](../../../README.md)
+- [ROADMAP.md](../../ROADMAP.md)
+- [PHASE2_SESSION_TRAJECTORY_SCOPE.md](../../archive/phase2/PHASE2_SESSION_TRAJECTORY_SCOPE.md)
+- [PHASE2_LIVE_REPLICATION_REPORT.md](../../archive/phase2/PHASE2_LIVE_REPLICATION_REPORT.md)
+- [POEM_REPLICATION_REPORT.md](../../archive/phase1/POEM_REPLICATION_REPORT.md)
+- [POEM_MEMORY_SEQUENCE_REPORT.md](../../archive/phase1/POEM_MEMORY_SEQUENCE_REPORT.md)
+- [PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md](../../archive/phase1/PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md)
+- [PHASE1_STABILIZATION_SCOPE.md](../../archive/phase1/PHASE1_STABILIZATION_SCOPE.md)
 - the current implementation and tests at commit `3962724`
 
 ## 1. Outcome
@@ -1122,7 +1122,7 @@ as a non-comparable convenience path.
 - `main.py`
 - `village/chat_room.py`
 - focused artifact, recorder, inspector, legacy, and chat-room tests
-- `README.md`
+- [README.md](../../../README.md)
 - this scope document
 
 **Work:**
@@ -1249,7 +1249,7 @@ tool budget records and enforcement at their actual boundaries.
 - `experiment/__init__.py`
 - `tests/test_experiment_evaluation.py`
 - focused schema, recorder, and inspector tests
-- `README.md`
+- [README.md](../../../README.md)
 - this scope document
 
 **Work:**
@@ -1315,8 +1315,8 @@ preserve the historical approvals, diagnostics, and verification results for eac
 - `village/chat_room.py`
 - focused protocol, schema, artifact, compatibility, and runtime tests
 - `tests/test_experiment_planning.py`
-- `README.md`
-- `ROADMAP.md`
+- [README.md](../../../README.md)
+- [ROADMAP.md](../../ROADMAP.md)
 - this scope document
 
 **Work:**
@@ -2218,7 +2218,7 @@ Live adequacy remains unverified and any future budget revision must be declared
 **Unit 6F certification checkpoint (2026-09-08):**
 
 - Certified all fifteen experimental criteria in section 21 against current repository evidence.
-  `PHASE3_CERTIFICATION_REPORT.md` maps each gate to code, tests, and exact live records.
+  [PHASE3_CERTIFICATION_REPORT.md](PHASE3_CERTIFICATION_REPORT.md) maps each gate to code, tests, and exact live records.
 - Focused checks: 305 passed in 7.36s. Full suite: 491 passed in 8.32s. Compilation: 54 files.
   Imports and both operator/inspection CLI help paths passed. An actual provider-free temporary
   plan declared five steps and $0.80 beneath the $1.25 ceiling without constructing providers.

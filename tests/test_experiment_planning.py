@@ -134,6 +134,8 @@ def _write_finished_artifact_bundle(
         run_plan=run_plan,
         resolved_prior_artifacts=resolved_input.resolved_prior_artifacts,
     )
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    manifest = replace(manifest, schema_version="1.6.0", memory=replace(manifest.memory, evidence_version=None))
     manifest = replace(
         manifest,
         lifecycle=replace(
@@ -557,6 +559,8 @@ def test_preflight_rejects_unfinished_bundle(tmp_path: Path) -> None:
         run_plan=run_plan,
         resolved_prior_artifacts=first.resolved_prior_artifacts,
     )
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    manifest = replace(manifest, schema_version="1.6.0", memory=replace(manifest.memory, evidence_version=None))
     recorder = RunBundleRecorder(tmp_path / "runs", manifest)
     recorder.record_event(EventType.RUN_STARTED, {"agent_ids": ["haiku"]})
     recorder.close()

@@ -7,7 +7,7 @@
 #                  agents report each completed provider call through record().
 #                  Display renders get_report() at shutdown.
 # Assumptions: Token counts come from actual provider responses (not estimates).
-#              Prices are loaded from config.yaml and verified using PRICING.md.
+#              Prices are loaded from config.yaml and verified using docs/reference/PRICING.md.
 # =============================================================================
 
 from __future__ import annotations

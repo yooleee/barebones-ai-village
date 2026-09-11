@@ -21,7 +21,7 @@ No source changes occurred during execution. This report is a subsequent documen
 
 Protocol: three empty-memory smoke runs, three independent raven-poem runs, and three separate
 three-run cumulative poem sequences. Exact prompts and controls are in the plan and
-`PHASE3_STABILIZATION_REPORT.md`. Three configured models, thinking enabled, no tools, autonomous
+[PHASE3_STABILIZATION_REPORT.md](PHASE3_STABILIZATION_REPORT.md). Three configured models, thinking enabled, no tools, autonomous
 mode, ten-round limits, 20,000-token soft caps per agent, and memory history window three matched
 the historical workload. Current semantic prompts differ from the historical runtime.
 

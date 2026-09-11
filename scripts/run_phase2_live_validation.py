@@ -27,7 +27,7 @@ from experiment.recorder import RunBundleRecorder
 from village.agent import build_agents
 from village.chat_room import ChatRoom, TerminationReason
 from village.config import Config, load_config
-from village.cost_controller import CostController
+from village.cost_controller import CostController, SilenceReason
 import village.chat_room as chat_room_module
 import village.display as display_module
 import village.memory as memory_module
@@ -412,7 +412,7 @@ def _run_one(
                 f"Unsafe termination in {spec.label}: {state.termination_reason.value}."
             )
         if any(
-            item["silence_reason"] == "provider_failures"
+            item["silence_reason"] == SilenceReason.PROVIDER_ERROR.value
             for item in usage["per_agent"].values()
         ):
             raise ValidationStop(f"A provider failed permanently in {spec.label}.")

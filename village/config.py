@@ -105,7 +105,7 @@ class Pricing:
 
     Why:
         Keeping prices in config (not hardcoded in CostController) means you can
-        update them without touching Python. PRICING.md records the official sources,
+        update them without touching Python. docs/reference/PRICING.md records the official sources,
         verification date, refresh procedure, and estimate limitations.
     """
 
@@ -129,7 +129,7 @@ class ExperimentConfig:
         condition_id: Experimental condition represented by current configuration.
         task_semantic: Whether prior work may satisfy the new task instance.
         prior_references: Explicit prior artifacts or states required by the semantic.
-        memory_policy_name: Honest label for the current memory implementation.
+        memory_policy_name: Executable policy identity validated before startup and pilot planning.
         memory_policy_version: Version of that implementation contract.
         pricing_verification_date: Date the configured rates were checked.
         prompt_template_version: Version label for the system prompt template.

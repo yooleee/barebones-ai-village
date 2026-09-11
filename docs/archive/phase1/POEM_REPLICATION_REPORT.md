@@ -39,7 +39,7 @@ Historical sources:
 
 - `logs/phase_1/session_20260228_165323.jsonl`
 - `logs/phase_2a/session_20260305_220204.jsonl`
-- `TESTING_LOG.md`, Test 1 and Test 13
+- [TESTING_LOG.md](TESTING_LOG.md), Test 1 and Test 13
 
 ## 3. New run results
 

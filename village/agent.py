@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+
 import inspect
 import json
 import os
@@ -29,10 +31,10 @@ import openai
 from google import genai
 from google.genai import types as genai_types
 
-from experiment.recorder import RunBundleRecorder, content_sha256
+from experiment.recorder import RecorderStateError, RunBundleRecorder, content_sha256
 from experiment.schema import EventType, JsonValue, ModelOperationPurpose
 from village.config import AgentConfig, Config
-from village.memory import select_context_references
+from village.memory import MemoryContextError, MemoryContribution, prepare_memory_contribution, observed_retrieval, strict_memory_evidence
 
 
 CostEstimator = Callable[[str, int, int], float]
@@ -161,6 +163,7 @@ class ContextByteUsage:
     task_context_bytes: int
     history_bytes: int
     memory_bytes: int
+    memory_rendered_bytes: int = 0
 
 _OPENING_MARKER_RE = re.compile(r"\[\s*(THINKING|MESSAGE)\s*\](?:\s*:)?", re.IGNORECASE)
 _CLOSING_MARKER_RE = re.compile(r"\[\s*/\s*(THINKING|MESSAGE)\s*\]", re.IGNORECASE)
@@ -456,41 +459,9 @@ def _render_structured_memory(
         the agent's own contributions and open questions to reinforce identity
         differentiation across sessions.
     """
-    sections = []
-
-    # --- Shared decisions ---
-    if shared and shared.get("decisions"):
-        # Take the most recent `window` decision entries
-        recent_decisions = shared["decisions"][-window:]
-        lines = ["SHARED PROJECT MEMORY (consensus decisions — final, do not re-debate):"]
-        for entry in recent_decisions:
-            session_label = entry.get("session", "?")
-            goal_label = entry.get("goal", "Unknown goal")
-            lines.append(f"[Session {session_label} — {goal_label}]")
-            for item in entry.get("items", []):
-                lines.append(f"  • {item}")
-        sections.append("\n".join(lines))
-
-    # --- Personal reflections ---
-    if personal and personal.get("reflections"):
-        # Take the most recent `window` reflection entries
-        recent_reflections = personal["reflections"][-window:]
-        lines = ["YOUR PERSONAL MEMORY:"]
-        for entry in recent_reflections:
-            session_label = entry.get("session", "?")
-            goal_label = entry.get("goal", "Unknown goal")
-            lines.append(f"[Session {session_label} — {goal_label}]")
-            lines.append(f"  Summary: {entry.get('summary', 'N/A')}")
-            lines.append(f"  Your contributions: {entry.get('my_contributions', 'N/A')}")
-            open_qs = entry.get("open_questions", [])
-            if open_qs:
-                lines.append(f"  Open questions: {', '.join(open_qs)}")
-        sections.append("\n".join(lines))
-
-    if not sections:
-        return "No prior sessions."
-
-    return "\n\n".join(sections)
+    return prepare_memory_contribution(
+        "legacy-render", personal, shared, window=window,
+    ).text
 
 
 def _build_system_prompt(
@@ -505,6 +476,7 @@ def _build_system_prompt(
     task_context: str | None = None,
     include_completion: bool = True,
     response_instruction: str | None = None,
+    memory_contribution: MemoryContribution | None = None,
 ) -> str:
     """
     Assemble the per-turn system prompt from its components.
@@ -523,6 +495,7 @@ def _build_system_prompt(
         include_completion: Whether conversation completion controls belong in this call.
         response_instruction: Optional call-specific response constraint that must be
                               the final system-prompt instruction.
+        memory_contribution: Prepared memory snapshot, taking precedence over legacy dictionaries.
 
     Returns:
         A single string to pass as the system prompt for this turn.
@@ -540,8 +513,9 @@ def _build_system_prompt(
         through reuse, repair, and approval, without changing ordinary prompts.
     """
     # Render structured memory into a prompt-ready string
-    memory_section = _render_structured_memory(
-        personal_memory, shared_memory, window=memory_history_window
+    memory_section = (
+        memory_contribution.text if memory_contribution is not None
+        else _render_structured_memory(personal_memory, shared_memory, window=memory_history_window)
     )
 
     # USER ROLE: conditional on whether the user can actually send messages.
@@ -714,6 +688,8 @@ class Agent(ABC):
         system_prompt: str,
         memory_item_references: list[dict[str, JsonValue]],
         parent_operation_id: str | None = None,
+        memory_rendered_bytes: int | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> str:
         """Record intent before a provider call and return its operation ID.
 
@@ -724,6 +700,8 @@ class Agent(ABC):
             system_prompt: Exact locally generated system instruction.
             memory_item_references: Exact stored items rendered in the prompt.
             parent_operation_id: Initial call that requested a tool follow-up.
+            memory_rendered_bytes: Optional exact rendered-memory size, separate from the legacy gate.
+            memory_contribution: Exact snapshot and retrieval identity used by this provider call.
 
         Returns:
             A fresh operation UUID shared by start and terminal events.
@@ -755,6 +733,16 @@ class Agent(ABC):
                 raise ContextBudgetExceededError(
                     "Tool follow-up context exceeds the formal byte budget."
                 )
+        application = {}
+        if strict_memory_evidence(self._recorder):
+            if memory_contribution is None:
+                raise RecorderStateError("Provider call lacks memory application evidence.")
+            application = {"memory_application": {
+                "mode": "retrieved" if memory_contribution.operation_id is not None else "lifecycle_skip",
+                "operation_id": memory_contribution.operation_id,
+                "text": memory_contribution.text,
+                "sha256": sha256(memory_contribution.text.encode("utf-8")).hexdigest(),
+            }}
         self._operation_purposes[operation_id] = purpose
         if self._recorder is not None:
             tools = (
@@ -776,6 +764,11 @@ class Agent(ABC):
                     "system_prompt": system_prompt,
                     "system_prompt_hash": content_sha256(system_prompt),
                     "memory_item_references": memory_item_references,
+                    **application,
+                    **(
+                        {"memory_rendered_bytes": memory_rendered_bytes}
+                        if memory_rendered_bytes is not None else {}
+                    ),
                     "enabled_tools": tools,
                     "parent_operation_id": parent_operation_id,
                 },
@@ -969,6 +962,7 @@ class Agent(ABC):
         retry_attempt: int = 1,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> AgentResponse:
         """
         Generate a response given the current conversation history and context.
@@ -984,10 +978,46 @@ class Agent(ABC):
             retry_attempt: One-based attempt number for the logical operation.
             response_instruction: Optional final-position response constraint.
 
+            memory_contribution: Optional prepared snapshot bound to this agent.
+
         Returns:
             AgentResponse with thinking, message, token counts, and model ID.
         """
         ...
+
+    def _resolve_memory_contribution(
+        self, personal: dict | None, shared: dict | None,
+        contribution: MemoryContribution | None, *, record: bool = False,
+    ) -> MemoryContribution:
+        """Use a prepared recipient-bound snapshot or the legacy direct-call inputs.
+
+        Args:
+            personal: Legacy personal state, used only without a prepared snapshot.
+            shared: Legacy shared state, used only without a prepared snapshot.
+            contribution: Session-selected memory for this exact agent.
+            record: Observe a direct-call selection during generation, never pure measurement.
+
+        Returns:
+            The original contribution unchanged, or a newly prepared legacy contribution.
+
+        Why:
+            Measurement and provider adapters must reject cross-agent forwarding before
+            using private content. They must not reselect an already prepared snapshot.
+        """
+        if contribution is None:
+            select = lambda: prepare_memory_contribution(
+                self.name, personal, shared,
+                window=self.memory_history_window, memory_root=self._memory_root,
+            )
+            return (observed_retrieval(select, self.name, self._recorder, purpose="legacy_adapter")
+                    if record else select())
+        if not isinstance(contribution, MemoryContribution) or contribution.recipient_id != self.name:
+            raise MemoryContextError(
+                "Memory contribution recipient mismatch.", recipient_id=self.name,
+            )
+        if record and strict_memory_evidence(self._recorder) and contribution.operation_id is None:
+            raise MemoryContextError("Prepared memory lacks retrieval evidence.", recipient_id=self.name)
+        return contribution
 
     def build_system_prompt(
         self,
@@ -997,6 +1027,7 @@ class Agent(ABC):
         task_context: str | None = None,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> str:
         """
         Convenience wrapper — builds the system prompt using this agent's persona.
@@ -1008,6 +1039,7 @@ class Agent(ABC):
             task_context: Authoritative task contract for a conversation call.
             include_completion: Whether to include conversation stopping controls.
             response_instruction: Optional final-position response constraint.
+            memory_contribution: Prepared snapshot, taking precedence over legacy dictionaries.
 
         Returns:
             Assembled system prompt string.
@@ -1015,6 +1047,9 @@ class Agent(ABC):
         Why:
             Each subclass calls this instead of duplicating the assembly logic.
         """
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+        )
         return _build_system_prompt(
             persona=self.config.persona,
             goal=goal,
@@ -1027,6 +1062,7 @@ class Agent(ABC):
             task_context=task_context,
             include_completion=include_completion,
             response_instruction=response_instruction,
+            memory_contribution=contribution,
         )
 
     def measure_context_bytes(
@@ -1038,6 +1074,7 @@ class Agent(ABC):
         task_context: str | None = None,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> ContextByteUsage:
         """Measure prompt components using deterministic UTF-8 byte lengths.
 
@@ -1049,6 +1086,7 @@ class Agent(ABC):
             task_context: Optional authoritative formal-task context.
             include_completion: Whether legacy completion instructions are rendered.
             response_instruction: Optional final-position response constraint.
+            memory_contribution: Prepared snapshot, taking precedence over legacy dictionaries.
 
         Returns:
             Component and total byte counts for the provider-neutral budget gate.
@@ -1057,6 +1095,9 @@ class Agent(ABC):
             Providers tokenize differently. Canonical bytes give matched conditions a
             deterministic pre-call constraint while billed tokens remain authoritative.
         """
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+        )
         system_prompt = self.build_system_prompt(
             goal,
             personal_memory,
@@ -1064,6 +1105,7 @@ class Agent(ABC):
             task_context=task_context,
             include_completion=include_completion,
             response_instruction=response_instruction,
+            memory_contribution=contribution,
         )
         history_bytes = len(
             json.dumps(
@@ -1074,25 +1116,7 @@ class Agent(ABC):
             ).encode("utf-8")
         )
         task_bytes = len((task_context or "").encode("utf-8"))
-        memory_references = select_context_references(
-            self.name,
-            personal_memory,
-            shared_memory,
-            window=self.memory_history_window,
-            memory_root=self._memory_root,
-        )
-        memory_bytes = (
-            len(
-                json.dumps(
-                    memory_references,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            )
-            if memory_references
-            else 0
-        )
+        memory_bytes = contribution.memory_bytes
         total_bytes = len(system_prompt.encode("utf-8")) + history_bytes
         return ContextByteUsage(
             total_bytes=total_bytes,
@@ -1102,6 +1126,7 @@ class Agent(ABC):
             task_context_bytes=task_bytes,
             history_bytes=history_bytes,
             memory_bytes=memory_bytes,
+            memory_rendered_bytes=contribution.rendered_bytes,
         )
 
 
@@ -1164,6 +1189,7 @@ class ClaudeAgent(Agent):
         retry_attempt: int = 1,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> AgentResponse:
         """
         Call the Anthropic Messages API and return a standardized AgentResponse.
@@ -1182,6 +1208,8 @@ class ClaudeAgent(Agent):
             retry_attempt: One-based attempt number for the logical operation.
             response_instruction: Optional final-position response constraint.
 
+            memory_contribution: Optional prepared snapshot bound to this agent.
+
         Returns:
             AgentResponse parsed from the Anthropic API response.
 
@@ -1192,6 +1220,10 @@ class ClaudeAgent(Agent):
         """
         from village.tools import ANTHROPIC_TOOLS, _execute_tool
 
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+            record=purpose is ModelOperationPurpose.CONVERSATION,
+        )
         is_conversation = purpose is ModelOperationPurpose.CONVERSATION
         system_prompt = self.build_system_prompt(
             goal,
@@ -1200,14 +1232,9 @@ class ClaudeAgent(Agent):
             task_context=task_context if is_conversation else None,
             include_completion=is_conversation and include_completion,
             response_instruction=response_instruction if is_conversation else None,
+            memory_contribution=contribution,
         )
-        memory_references = select_context_references(
-            self.name,
-            personal_memory,
-            shared_memory,
-            window=self.memory_history_window,
-            memory_root=self._memory_root,
-        )
+        memory_references = contribution.references
 
         # Only pass tools when feature is enabled — invisible otherwise
         api_kwargs: dict = {
@@ -1226,6 +1253,8 @@ class ClaudeAgent(Agent):
             input_messages=history,
             system_prompt=system_prompt,
             memory_item_references=memory_references,
+            memory_rendered_bytes=contribution.rendered_bytes,
+            memory_contribution=contribution,
         )
         operation_ids.append(operation_id)
         response = self._call_provider(
@@ -1315,6 +1344,8 @@ class ClaudeAgent(Agent):
                     ],
                     system_prompt=system_prompt,
                     memory_item_references=memory_references,
+                    memory_rendered_bytes=contribution.rendered_bytes,
+                    memory_contribution=contribution,
                     parent_operation_id=operation_id,
                 )
                 operation_ids.append(followup_operation_id)
@@ -1422,6 +1453,7 @@ class OpenAIAgent(Agent):
         retry_attempt: int = 1,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> AgentResponse:
         """
         Call the OpenAI Chat Completions API and return a standardized AgentResponse.
@@ -1440,6 +1472,8 @@ class OpenAIAgent(Agent):
             retry_attempt: One-based attempt number for the logical operation.
             response_instruction: Optional final-position response constraint.
 
+            memory_contribution: Optional prepared snapshot bound to this agent.
+
         Returns:
             AgentResponse parsed from the OpenAI API response.
 
@@ -1452,6 +1486,10 @@ class OpenAIAgent(Agent):
         import json as _json
         from village.tools import OPENAI_TOOLS, _execute_tool
 
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+            record=purpose is ModelOperationPurpose.CONVERSATION,
+        )
         is_conversation = purpose is ModelOperationPurpose.CONVERSATION
         system_prompt = self.build_system_prompt(
             goal,
@@ -1460,14 +1498,9 @@ class OpenAIAgent(Agent):
             task_context=task_context if is_conversation else None,
             include_completion=is_conversation and include_completion,
             response_instruction=response_instruction if is_conversation else None,
+            memory_contribution=contribution,
         )
-        memory_references = select_context_references(
-            self.name,
-            personal_memory,
-            shared_memory,
-            window=self.memory_history_window,
-            memory_root=self._memory_root,
-        )
+        memory_references = contribution.references
 
         # Prepend system message; don't mutate the original history list
         messages = [{"role": "system", "content": system_prompt}] + history
@@ -1487,6 +1520,8 @@ class OpenAIAgent(Agent):
             input_messages=history,
             system_prompt=system_prompt,
             memory_item_references=memory_references,
+            memory_rendered_bytes=contribution.rendered_bytes,
+            memory_contribution=contribution,
         )
         operation_ids.append(operation_id)
         response = self._call_provider(
@@ -1562,6 +1597,8 @@ class OpenAIAgent(Agent):
                 ],
                 system_prompt=system_prompt,
                 memory_item_references=memory_references,
+                memory_rendered_bytes=contribution.rendered_bytes,
+                memory_contribution=contribution,
                 parent_operation_id=operation_id,
             )
             operation_ids.append(followup_operation_id)
@@ -1758,6 +1795,7 @@ class GeminiAgent(Agent):
         retry_attempt: int = 1,
         include_completion: bool = True,
         response_instruction: str | None = None,
+        memory_contribution: MemoryContribution | None = None,
     ) -> AgentResponse:
         """
         Call the Google Generative AI API and return a standardized AgentResponse.
@@ -1777,6 +1815,8 @@ class GeminiAgent(Agent):
             retry_attempt: One-based attempt number for the logical operation.
             response_instruction: Optional final-position response constraint.
 
+            memory_contribution: Optional prepared snapshot bound to this agent.
+
         Returns:
             AgentResponse parsed from the Gemini API response.
 
@@ -1788,6 +1828,10 @@ class GeminiAgent(Agent):
         """
         from village.tools import _execute_tool
 
+        contribution = self._resolve_memory_contribution(
+            personal_memory, shared_memory, memory_contribution,
+            record=purpose is ModelOperationPurpose.CONVERSATION,
+        )
         is_conversation = purpose is ModelOperationPurpose.CONVERSATION
         system_prompt = self.build_system_prompt(
             goal,
@@ -1796,14 +1840,9 @@ class GeminiAgent(Agent):
             task_context=task_context if is_conversation else None,
             include_completion=is_conversation and include_completion,
             response_instruction=response_instruction if is_conversation else None,
+            memory_contribution=contribution,
         )
-        memory_references = select_context_references(
-            self.name,
-            personal_memory,
-            shared_memory,
-            window=self.memory_history_window,
-            memory_root=self._memory_root,
-        )
+        memory_references = contribution.references
 
         # Gemini enforces strict role alternation (user/model must alternate).
         # Our shared history has 3 consecutive "assistant" messages per round
@@ -1875,6 +1914,8 @@ class GeminiAgent(Agent):
             input_messages=collapsed,
             system_prompt=system_prompt,
             memory_item_references=memory_references,
+            memory_rendered_bytes=contribution.rendered_bytes,
+            memory_contribution=contribution,
         )
         operation_ids.append(operation_id)
         response = self._call_provider(
@@ -1962,6 +2003,8 @@ class GeminiAgent(Agent):
                 ],
                 system_prompt=system_prompt,
                 memory_item_references=memory_references,
+                memory_rendered_bytes=contribution.rendered_bytes,
+                memory_contribution=contribution,
                 parent_operation_id=operation_id,
             )
             operation_ids.append(followup_operation_id)

@@ -478,3 +478,18 @@ def test_human_review_preserves_partial_and_indeterminate_outcomes(
     )
 
     assert finalized.outcome.status is expected_status
+
+
+def test_provider_free_planning_rejects_unimplemented_policy(tmp_path):
+    # A real config file with an unsupported identity cannot yield an executable plan.
+    import yaml
+    config = yaml.safe_load((pilot_script.PROJECT_ROOT / "config.yaml").read_text())
+    config["experiment"]["memory_policy_name"] = "unimplemented"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    output = tmp_path / "plan"
+    with pytest.raises(pilot_script.PilotPlanError, match="Unsupported memory policy"):
+        pilot_script.prepare_pilot_plan(
+            agent_id="haiku", max_total_cost_usd=1.0, output_root=output, config_path=path,
+        )
+    assert not output.exists()

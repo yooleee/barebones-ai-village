@@ -6,9 +6,9 @@ Step 2 needs and to define a first verifiable goal that proves the monitoring sp
 
 Read alongside:
 
-- `AIVillage_ClaudeCode_Handoff.md` for the direction and the five-layer architecture.
-- `AIVillage_Monitoring_Schema.md` for the record types this milestone partially implements.
-- `RECONCILIATION.md` for how the direction maps onto the code today, including the
+- [AIVillage_ClaudeCode_Handoff.md](AIVillage_ClaudeCode_Handoff.md) for the direction and the five-layer architecture.
+- [AIVillage_Monitoring_Schema.md](AIVillage_Monitoring_Schema.md) for the record types this milestone partially implements.
+- [RECONCILIATION.md](RECONCILIATION.md) for how the direction maps onto the code today, including the
   resolved VERIFY markers this scope builds on.
 
 Confidence is flagged on load-bearing claims.
@@ -19,7 +19,7 @@ Confidence is flagged on load-bearing claims.
 
 Build the smallest vertical slice that proves the full pipeline (session log to detector to
 stored detection record) against cases where the right answer is already known from
-`TESTING_LOG.md`. The slice implements two structural detectors that need no model
+[TESTING_LOG.md](../phase1/TESTING_LOG.md). The slice implements two structural detectors that need no model
 (`token_collapse` and `dropout`), runs them over the 15 existing session logs, and writes
 detection records to a separate per-session file. It validates against documented cases
 with a test suite. This is the proof the architecture functions before any model-based
@@ -86,7 +86,7 @@ confidently classify it. This is handled honestly in the detector design below.
 
 Parallel to `village/`, not inside it. The monitor is the measurement layer and the
 environment is a different layer. Keeping them as separate packages reflects the
-load-bearing separation recorded in `CLAUDE.md`. The detection logic is a shared library so
+load-bearing separation recorded in [CLAUDE.md](../../../CLAUDE.md). The detection logic is a shared library so
 the same code can serve an offline batch run now and a live in-loop call later, which is the
 handoff's stated requirement.
 
@@ -102,7 +102,7 @@ Proposed files:
 
 ### 4.2 Detection-record storage: separate per-session files, raw log untouched
 
-This is the permanent guardrail in `CLAUDE.md`: the raw log stays immutable and detections
+This is the permanent guardrail in [CLAUDE.md](../../../CLAUDE.md): the raw log stays immutable and detections
 live in a separate file keyed by `session_id`, so detections can be regenerated as detectors
 improve. Proposed paths:
 
@@ -200,7 +200,7 @@ confirm the output is sensible on sessions the tests do not pin down.
 ## 7. Explicitly deferred (named so the boundary is clear)
 
 - Monitor model identity. Structural detectors need no model, so this is not decided here.
-  When the judgment tier arrives, the no-Google decision in `RECONCILIATION.md` constrains
+  When the judgment tier arrives, the no-Google decision in [RECONCILIATION.md](RECONCILIATION.md) constrains
   the choice to a prepaid-billing provider (Anthropic or OpenAI), and the "lightest model
   adequate" preference applies.
 - Logger extension for new sessions. Extending `_log_turn` in `village/chat_room.py` to
@@ -210,5 +210,5 @@ confirm the output is sensible on sessions the tests do not pin down.
 - Judgment-tier detectors and the dedicated-monitor path.
 - Run modes, the analysis layer, and routing.
 
-`TESTING_LOG.md` and all raw session logs under `logs/` remain immutable history and are not
+[TESTING_LOG.md](../phase1/TESTING_LOG.md) and all raw session logs under `logs/` remain immutable history and are not
 modified by this milestone.

@@ -56,6 +56,7 @@ FINISHED_AT = "2026-09-03T18:35:00+00:00"
 def normal_manifest() -> RunManifest:
     """Build a complete representative manifest with nested Phase 2 records."""
     return RunManifest(
+        schema_version="1.6.0",  # Historical fixture, intentionally prior to strict memory evidence.
         run_id=RUN_ID,
         created_at=STARTED_AT,
         identity=ExperimentalIdentity(
@@ -182,7 +183,7 @@ def test_phase2_schema_remains_readable_without_inventing_phase3_fields(
 
     restored = RunManifest.from_dict(data)
 
-    assert EXPERIMENT_SCHEMA_VERSION == "1.6.0"
+    assert EXPERIMENT_SCHEMA_VERSION == "1.8.0"
     assert SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS == {
         "1.0.0",
         "1.1.0",
@@ -191,6 +192,8 @@ def test_phase2_schema_remains_readable_without_inventing_phase3_fields(
         "1.4.0",
         "1.5.0",
         "1.6.0",
+        "1.7.0",
+        "1.8.0",
     }
     assert restored.schema_version == "1.0.0"
     assert restored.run_plan_hash is None
@@ -282,6 +285,7 @@ def test_task_contract_round_trip_preserves_resolved_source_binding(
 def test_event_round_trip_preserves_json_payload():
     """An event payload should survive JSON without losing nested observable values."""
     event = EventRecord(
+        schema_version="1.6.0",
         run_id=RUN_ID,
         event_index=1,
         timestamp=STARTED_AT,
@@ -700,9 +704,22 @@ def test_event_payload_rejects_non_json_values():
     """Opaque Python objects cannot enter a portable event record."""
     with pytest.raises(SchemaValidationError, match="payload"):
         EventRecord(
+        schema_version="1.6.0",
             run_id=RUN_ID,
             event_index=1,
             timestamp=STARTED_AT,
             event_type=EventType.RUN_STARTED,
             payload={"bad": object()},
         )
+
+
+def test_strict_memory_manifest_requires_explicit_evidence_contract(normal_manifest):
+    # Schema 1.7 must not fall back to historical validation when the marker is absent.
+    data = normal_manifest.to_dict()
+    data["schema_version"] = "1.7.0"
+    data["memory"]["evidence_version"] = "1.0"
+    strict = RunManifest.from_dict(data)
+    assert strict.memory.evidence_version == "1.0"
+    del data["memory"]["evidence_version"]
+    with pytest.raises(SchemaValidationError):
+        RunManifest.from_dict(data)

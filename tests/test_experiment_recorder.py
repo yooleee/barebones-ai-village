@@ -52,6 +52,7 @@ FINISHED_AT = "2026-09-03T18:35:00Z"
 def _running_manifest() -> RunManifest:
     """Return the smallest complete manifest accepted at recorder startup."""
     return RunManifest(
+        schema_version="1.6.0",  # Historical fixture, intentionally prior to strict memory evidence.
         run_id=RUN_ID,
         created_at=STARTED_AT,
         identity=ExperimentalIdentity(

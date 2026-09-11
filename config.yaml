@@ -18,7 +18,7 @@ cost_controls:
   protocol_repair_max_rounds: 2     # Additional candidate-approval rounds after first valid capture
 
 # Standard synchronous text prices per million tokens (USD), verified 2026-09-03.
-# See PRICING.md for official sources, refresh procedure, and estimate limitations.
+# See docs/reference/PRICING.md for official sources, refresh procedure, and estimate limitations.
 pricing:
   claude_haiku_input: 1.00          # claude-haiku-4-5 input price per 1M tokens
   claude_haiku_output: 5.00         # claude-haiku-4-5 output price per 1M tokens

@@ -2,7 +2,7 @@
 
 Phase 1 built a working multi-agent system from scratch — three LLM agents (Claude Haiku, GPT-4o-mini, Gemini Flash) collaborating via shared history in round-robin conversation. No framework, no async, no database. Raw API calls and a Python list.
 
-12 test sessions were run. The full details are in `TESTING_LOG.md`. This document summarizes the arc.
+12 test sessions were run. The full details are in [TESTING_LOG.md](TESTING_LOG.md). This document summarizes the arc.
 
 ---
 

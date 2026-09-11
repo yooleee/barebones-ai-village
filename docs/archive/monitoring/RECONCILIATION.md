@@ -7,10 +7,10 @@ running system.
 
 Read the design docs first for the full picture:
 
-- `AIVillage_ClaudeCode_Handoff.md` is the source of truth for where the project is going:
+- [AIVillage_ClaudeCode_Handoff.md](AIVillage_ClaudeCode_Handoff.md) is the source of truth for where the project is going:
   the monitoring spine, the five-layer architecture, the locked design decisions, and the
   six sequenced next steps.
-- `AIVillage_Monitoring_Schema.md` is the data-structure spec the monitor will read and
+- [AIVillage_Monitoring_Schema.md](AIVillage_Monitoring_Schema.md) is the data-structure spec the monitor will read and
   write, with VERIFY markers where it makes assumptions about the code.
 
 This document does not duplicate those. It records three things instead: a short summary
@@ -32,7 +32,7 @@ code:
 - **Five layers, kept separate.** Environment (AI Village), session log (shared
   substrate), monitor (measurement), analysis (offline cross-session), routing (optional
   feedback). The separations are load-bearing and are also recorded as permanent
-  guardrails in `CLAUDE.md`.
+  guardrails in [CLAUDE.md](../../../CLAUDE.md).
 - **Two research questions drive the current phase.** Independent versus tandem operation
   benchmarked against a best-of-N baseline, and detection of collaboration-health
   pathologies (looping, false convergence, action hallucination, token collapse, and
@@ -68,7 +68,7 @@ What the running system does today, confirmed by reading the code this pass.
   on `web_search_enabled`. Confirmed.
 - **Only one Phase 2a session has been logged**:
   `logs/phase_2a/session_20260305_220204.jsonl` (web search off, poem task). The Phase 2a
-  test plan in `TESTING_LOG.md` (Tests 13 through 22) is essentially unstarted. The
+  test plan in [TESTING_LOG.md](../phase1/TESTING_LOG.md) (Tests 13 through 22) is essentially unstarted. The
   monitor will calibrate mostly against the 14 Phase 1 logs plus this one. Confirmed.
 
 ---
@@ -80,12 +80,12 @@ schema spec.
 
 | Schema claim or VERIFY marker | Reality in the code | Status |
 |---|---|---|
-| `assigned_role` per agent (for example `decisive_driver`, `synthesizer`) is ground truth for role-drift | The code assigns **personas**, not named roles (`config.yaml` `agents.*.persona`). Distinct roles (critic, executor, organizer) are **emergent**, documented in `TESTING_LOG.md` as "emergent role differentiation." No discrete role field exists. | **Stale / needs design.** Role-drift ground truth must be derived from the persona or a new explicit role field. Belongs to Step 2 or Step 5. |
+| `assigned_role` per agent (for example `decisive_driver`, `synthesizer`) is ground truth for role-drift | The code assigns **personas**, not named roles (`config.yaml` `agents.*.persona`). Distinct roles (critic, executor, organizer) are **emergent**, documented in [TESTING_LOG.md](../phase1/TESTING_LOG.md) as "emergent role differentiation." No discrete role field exists. | **Stale / needs design.** Role-drift ground truth must be derived from the persona or a new explicit role field. Belongs to Step 2 or Step 5. |
 | `turn_global_index` assumes a clean monotonic ordering across round and turn | `round` runs 1..N (the config field `max_turns_per_session` actually counts **rounds**, not turns). `turn` runs 1..3 within a round (the agent index) and resets each round. User turns are logged with `turn = 0`. Silenced or over-budget agents leave gaps in the turn sequence. | **Confirmed.** The global index must be computed by counting assistant entries in log order, **not** by `round * 3 + turn` arithmetic, because participation per round is variable. |
 | `content_addressed_to` may be structural or judge-inferred | The logged `content` is the raw, unlabeled message (`response.message`). The `[Name]:` attribution labels live only in the shared history, never in the log's content field. There is no structural "addressed to" signal in the log. | **Confirmed judge-inferred** at first, as the schema suspected. |
 | `tool_calls` is empty in the current system | Worse than empty. Tool calls happen inside `generate()` and are **never written to the log at all**, even when they occur. | **Needs logger extension** in Step 2. Action-hallucination detection depends on comparing claimed actions against actual tool calls, so the logger must start recording them. |
 | `monitor_config.monitor_model_id` = VERIFY which model | No monitor exists in the code yet. There is nothing to reconcile. | **Deferred to Step 2.** Model choice is a Step 2 decision. |
-| Detection-record storage | The schema's clean default (a separate detections file per session keyed by `session_id`, leaving the raw log immutable) matches the permanent guardrail in `CLAUDE.md`. | **Confirmed, no conflict.** |
+| Detection-record storage | The schema's clean default (a separate detections file per session keyed by `session_id`, leaving the raw log immutable) matches the permanent guardrail in [CLAUDE.md](../../../CLAUDE.md). | **Confirmed, no conflict.** |
 
 A data artifact worth recording for the monitor: in the one Phase 2a session, Gemini's
 collapsed-history turns sometimes embed `[Haiku]:` and `[Mini]:` labels inside a single
@@ -120,21 +120,21 @@ three-way dynamic that the testing log studied. This is left open on purpose.
 Corrections the next step should start from. The design docs and the testing log are left
 as-is per the project guardrails. These are noted here rather than edited in place.
 
-- **`AIVillage_ClaudeCode_Handoff.md`**, "What the existing system has," said
+- **[AIVillage_ClaudeCode_Handoff.md](AIVillage_ClaudeCode_Handoff.md)**, "What the existing system has," said
   "Gemini 2.0 Flash." The code runs `gemini-2.5-flash`. Corrected inline in Step 1.
-- **`AIVillage_Monitoring_Schema.md`**, session-metadata example, used
+- **[AIVillage_Monitoring_Schema.md](AIVillage_Monitoring_Schema.md)**, session-metadata example, used
   `gemini-2.0-flash`. The code runs `gemini-2.5-flash`. Corrected inline in Step 1.
-- **`README.md`** said "tests/ # 40 unit tests." The actual count is 90
+- **[README.md](../../../README.md)** said "tests/ # 40 unit tests." The actual count is 90
   (`grep` of `def test_` across `tests/`, confirmed this pass). Fixed in the README as
   part of Step 1. The README's config snippet also omitted several `cost_controls` fields
   that exist in `config.yaml` (`memory_history_window`, `web_search_enabled`,
   `log_phase`). Fixed.
-- **`ROADMAP.md`** framed the future purely as capability phases with no mention of the
+- **[ROADMAP.md](../../ROADMAP.md)** framed the future purely as capability phases with no mention of the
   monitoring spine, the five layers, the two research questions, or the safety framing.
   Revised in Step 1 to lead with the research direction while preserving the capability
   phases beneath it.
 
-The `TESTING_LOG.md` Phase 2a feature description (structured stopping, structured memory,
+The [TESTING_LOG.md](../phase1/TESTING_LOG.md) Phase 2a feature description (structured stopping, structured memory,
 web search) is accurate against the code and was not changed.
 
 ---
@@ -144,5 +144,5 @@ web search) is accurate against the code and was not changed.
 Recorded so the boundary is explicit. Building the monitor or the schema, extending the
 log format, adding the session-metadata or detection records, removing or replacing the
 Gemini agent, choosing the monitor model, adding run modes, and building the analysis
-layer are all Steps 2 through 6 and separate scoping passes. `TESTING_LOG.md` and all raw
+layer are all Steps 2 through 6 and separate scoping passes. [TESTING_LOG.md](../phase1/TESTING_LOG.md) and all raw
 session logs under `logs/` are immutable history and were not modified.

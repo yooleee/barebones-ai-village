@@ -80,6 +80,8 @@ def _finished_bundle(
     """Create a minimal finalized bundle with one committed assistant turn."""
     config = load_config("config.yaml")
     manifest = _build_run_manifest(config, "Produce the requested artifact.")
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    manifest = replace(manifest, schema_version="1.6.0", memory=replace(manifest.memory, evidence_version=None))
     manifest = replace(
         manifest,
         task=replace(
@@ -234,6 +236,8 @@ def test_outcome_cannot_be_written_before_run_finalization(tmp_path):
     """Evaluation must remain a post-run operation outside active execution."""
     config = load_config("config.yaml")
     manifest = _build_run_manifest(config, "Produce the requested artifact.")
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    manifest = replace(manifest, schema_version="1.6.0", memory=replace(manifest.memory, evidence_version=None))
     recorder = RunBundleRecorder(tmp_path / "runs", manifest)
     outcome = _outcome(
         recorder,

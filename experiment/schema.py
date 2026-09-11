@@ -18,9 +18,9 @@ from uuid import UUID
 
 
 EXPERIMENT_SCHEMA_NAME = "ai-village-experiment"
-EXPERIMENT_SCHEMA_VERSION = "1.6.0"
+EXPERIMENT_SCHEMA_VERSION = "1.8.0"
 SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS = frozenset(
-    {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+    {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
 )
 
 JsonValue = (
@@ -1020,9 +1020,12 @@ class MemoryCondition:
     policy_version: str
     parameters: dict[str, JsonValue]
     requested_sources: list[str]
+    evidence_version: str | None = None
 
     def __post_init__(self) -> None:
         """Keep memory condition metadata explicit and JSON-compatible."""
+        if self.evidence_version not in {None, "1.0", "1.1"}:
+            raise SchemaValidationError("Unsupported memory evidence version.")
         _require_string(self.policy_name, "memory.policy_name")
         _require_string(self.policy_version, "memory.policy_version")
         if not isinstance(self.parameters, dict):
@@ -1334,12 +1337,20 @@ class RunManifest(JsonRecord):
                 raise SchemaValidationError(
                     f"{field_path} must be a {expected_type.__name__} record."
                 )
+        required_evidence = {"1.7.0": "1.0", "1.8.0": "1.1"}.get(self.schema_version)
+        if self.memory.evidence_version != required_evidence:
+            raise SchemaValidationError("Memory evidence version disagrees with experiment schema.")
+        if (self.schema_version == "1.8.0" and self.memory.policy_name == "no-persistence"
+                and (self.memory.policy_version != "1.0" or self.memory.requested_sources)):
+            raise SchemaValidationError("No persistence requires version 1.0 and no source files.")
         if self.schema_version not in {
             "1.2.0",
             "1.3.0",
             "1.4.0",
             "1.5.0",
             "1.6.0",
+            "1.7.0",
+            "1.8.0",
         } and (
             self.task.expected_artifact_roles
             or self.task.artifact_media_type is not None
@@ -1349,7 +1360,7 @@ class RunManifest(JsonRecord):
                 "Artifact capture task fields require schema version 1.2.0 or later."
             )
         if (
-            self.schema_version not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+            self.schema_version not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
             and self.execution.budget_plan is not None
         ):
             raise SchemaValidationError(
@@ -1357,14 +1368,14 @@ class RunManifest(JsonRecord):
             )
         if (
             self.task.prior_artifact_bindings is not None
-            and self.schema_version not in {"1.5.0", "1.6.0"}
+            and self.schema_version not in {"1.5.0", "1.6.0", "1.7.0", "1.8.0"}
         ):
             raise SchemaValidationError(
                 "Resolved prior artifact bindings require schema version 1.5.0 "
                 "or later."
             )
         if (
-            self.schema_version in {"1.5.0", "1.6.0"}
+            self.schema_version in {"1.5.0", "1.6.0", "1.7.0", "1.8.0"}
             and self.run_plan_hash is not None
             and self.task.prior_artifact_bindings is None
         ):
@@ -1372,12 +1383,12 @@ class RunManifest(JsonRecord):
                 "A planned 1.5.0 or later run requires explicit prior artifact "
                 "bindings."
             )
-        if self.task.inputs is not None and self.schema_version != "1.6.0":
+        if self.task.inputs is not None and self.schema_version not in {"1.6.0", "1.7.0", "1.8.0"}:
             raise SchemaValidationError(
-                "Structured task inputs require schema version 1.6.0."
+                "Structured task inputs require schema version 1.6.0 or later."
             )
         if (
-            self.schema_version == "1.6.0"
+            self.schema_version in {"1.6.0", "1.7.0", "1.8.0"}
             and self.run_plan_hash is not None
             and self.task.inputs is None
         ):
@@ -1446,11 +1457,17 @@ class EventRecord(JsonRecord):
         _require_supported_schema_version(
             self.schema_version, "event.schema_version"
         )
+        if self.schema_version in {"1.7.0", "1.8.0"}:
+            if self.event_type is EventType.MEMORY_OPERATION:
+                validate_memory_payload(self.payload, self.operation_id, self.actor_id,
+                                        evidence_version="1.1" if self.schema_version == "1.8.0" else "1.0")
+            elif self.event_type is EventType.MODEL_OPERATION_STARTED:
+                validate_memory_application(self.payload)
         if (
             self.event_type
             in {EventType.ARTIFACT_CAPTURED, EventType.ARTIFACT_CAPTURE_FAILED}
             and self.schema_version
-            not in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+            not in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
         ):
             raise SchemaValidationError(
                 "Artifact events require event schema version 1.2.0 or later."
@@ -1465,7 +1482,7 @@ class EventRecord(JsonRecord):
                 EventType.BUDGET_GATE_REJECTED,
             }
             and self.schema_version
-            not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0"}
+            not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
         ):
             raise SchemaValidationError(
                 "Candidate and budget events require event schema version 1.3.0."
@@ -1648,6 +1665,8 @@ class ArtifactRecord(JsonRecord):
             "1.4.0",
             "1.5.0",
             "1.6.0",
+            "1.7.0",
+            "1.8.0",
         }:
             raise SchemaValidationError(
                 "Captured artifact records require schema version 1.2.0 or later."
@@ -1887,7 +1906,7 @@ class RubricDefinition(JsonRecord):
                     "rubric.overall_passing_score falls outside the weighted range."
                 )
         _require_supported_schema_version(self.schema_version, "rubric.schema_version")
-        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0"}:
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}:
             raise SchemaValidationError("Rubric records require schema version 1.4.0 or later.")
 
     @classmethod
@@ -2022,7 +2041,7 @@ class GraderResult(JsonRecord):
         _require_supported_schema_version(
             self.schema_version, "grader_result.schema_version"
         )
-        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0"}:
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}:
             raise SchemaValidationError(
                 "Grader result records require schema version 1.4.0 or later."
             )
@@ -2252,6 +2271,8 @@ class OutcomeRecord(JsonRecord):
             "1.4.0",
             "1.5.0",
             "1.6.0",
+            "1.7.0",
+            "1.8.0",
         }:
             raise SchemaValidationError(
                 "Grader-linked outcomes require schema version 1.4.0 or later."
@@ -2290,3 +2311,300 @@ class OutcomeRecord(JsonRecord):
             return cls(**values)
         except (KeyError, TypeError) as exc:
             raise _construct_error("OutcomeRecord", exc) from exc
+
+
+def _memory_json_hash(value: Any) -> str:
+    """Hash canonical JSON, normalizing serialization errors at the schema boundary."""
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise SchemaValidationError("Invalid memory JSON value.") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _memory_json_loads(value: str) -> Any:
+    """Decode nested evidence without accepting duplicate keys or nonfinite values."""
+    def unique_object(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise SchemaValidationError("Duplicate memory evidence key.")
+            result[key] = item
+        return result
+
+    def reject_constant(_value):
+        raise SchemaValidationError("Nonfinite memory evidence value.")
+
+    try:
+        return json.loads(value, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise SchemaValidationError("Invalid nested memory JSON.") from exc
+
+
+def _validate_memory_references(references: Any) -> None:
+    """Validate ordered item provenance without interpreting a policy's storage format."""
+    if not isinstance(references, list):
+        raise SchemaValidationError("Memory references must be a list.")
+    for reference in references:
+        _require_mapping(reference, "memory.reference")
+        for name in ("scope", "path", "json_pointer"):
+            _require_string(reference.get(name), f"memory.reference.{name}")
+        if reference["scope"] not in {"personal", "shared"}:
+            raise SchemaValidationError("Invalid memory reference scope.")
+        if reference["scope"] == "personal":
+            _require_string(reference.get("owner_id"), "memory.reference.owner_id")
+        elif reference.get("owner_id") is not None:
+            raise SchemaValidationError("Shared memory cannot have a personal owner.")
+        if reference.get("source_run_id") is not None:
+            _require_uuid(reference["source_run_id"], "memory.reference.source_run_id")
+        if "content" not in reference or reference.get("item_sha256") != _memory_json_hash(reference["content"]):
+            raise SchemaValidationError("Memory reference content hash mismatch.")
+
+
+def _validate_disabled_retention(payload: Mapping[str, Any], operation: str, status: str) -> bool:
+    """Validate policy-specific empty outcomes without reinterpreting missing storage.
+
+    Returns True for complete load/write/inspect validation. Retrieval and controls
+    still pass through their shared validators after these policy constraints.
+    """
+    if status == "failed":
+        if any(key in payload for key in ("load_outcome", "write_outcome", "inspection_outcome",
+                                         "selection", "selection_reason", "contribution_text",
+                                         "contribution_sha256", "memory_bytes", "rendered_bytes")):
+            raise SchemaValidationError("Failed no-persistence operations cannot claim successful outcomes.")
+        if payload.get("records_read", []) != [] or payload.get("records_written", []) != []:
+            raise SchemaValidationError("Failed no-persistence operations cannot contain retained records.")
+    if operation == "retrieve":
+        if status == "completed" and (
+            payload.get("selection_reason") != "retention_disabled"
+            or payload.get("contribution_text") != "No prior sessions."
+            or payload.get("records_read") != []
+        ):
+            raise SchemaValidationError("No-persistence retrieval must explicitly select no retained content.")
+        return False
+    if operation not in {"load", "write", "inspect"}:
+        return False
+    if status == "failed":
+        _require_string(payload.get("failure_stage"), "memory.failure_stage")
+    if operation == "load":
+        if status not in {"completed", "failed"}:
+            raise SchemaValidationError("Invalid no-persistence load status.")
+        if status == "completed" and payload.get("load_outcome") != "retention_disabled":
+            raise SchemaValidationError("No-persistence load must declare disabled retention.")
+        if payload.get("scope") != "session" or payload.get("records_read") != []:
+            raise SchemaValidationError("No-persistence loading has no source records.")
+        for key in ("state_hash_before", "state_hash_after"):
+            if key not in payload or payload[key] is not None:
+                raise SchemaValidationError("No-persistence load cannot claim inherited state.")
+    elif operation == "write":
+        if status not in {"skipped", "failed"} or payload.get("scope") not in {"personal", "shared"}:
+            raise SchemaValidationError("Invalid no-persistence write status or scope.")
+        if status == "skipped" and payload.get("write_outcome") != "policy_declined":
+            raise SchemaValidationError("Declined retention is a policy outcome.")
+        expected = {"persistence": "unchanged", "growth_bytes": 0, "proposed_growth_bytes": None,
+                    "accounting_status": "not_applied", "state_hash_before": None,
+                    "state_hash_after": None, "records_written": []}
+        if any(key not in payload or payload[key] != value for key, value in expected.items()):
+            raise SchemaValidationError("Declined retention cannot claim storage, a proposal, or accounting.")
+        _require_int(payload["growth_bytes"], "memory.growth_bytes", minimum=0)
+    else:
+        if status not in {"completed", "failed"} or payload.get("sources") != []:
+            raise SchemaValidationError("No-persistence inspection cannot claim source observations.")
+        if status == "completed" and payload.get("inspection_outcome") != "retention_disabled":
+            raise SchemaValidationError("Inspection must describe policy non-retention.")
+    return True
+
+
+def validate_memory_payload(payload: Mapping[str, Any], operation_id: str | None, actor_id: str | None, *, evidence_version: str = "1.0") -> None:
+    """Validate version-1 memory evidence independently of cross-event ordering.
+
+    Args:
+        payload: The proposed memory event body.
+        operation_id: Event-envelope identity shared by start and terminal records.
+        actor_id: Personal owner or retrieval recipient from the envelope.
+        evidence_version: Version required by the event envelope.
+
+    Why:
+        Strict run evidence must not silently accept historical or contradictory fields.
+    """
+    _require_uuid(operation_id, "memory.operation_id")
+    if payload.get("payload_version") != evidence_version or payload.get("phase") not in {"started", "finished"}:
+        raise SchemaValidationError("Missing or unsupported memory evidence version/phase.")
+    operation = payload.get("operation_type")
+    if operation not in {"load", "retrieve", "write", "inspect", "reset", "consolidate"}:
+        raise SchemaValidationError("Unknown memory operation.")
+    policy = _require_mapping(payload.get("memory_policy"), "memory.policy")
+    _require_string(policy.get("name"), "memory.policy.name")
+    _require_string(policy.get("version"), "memory.policy.version")
+    disabled_retention = evidence_version == "1.1" and policy["name"] == "no-persistence"
+    if disabled_retention and policy["version"] != "1.0":
+        raise SchemaValidationError("No-persistence operations require evidence 1.1 and policy 1.0.")
+    if evidence_version == "1.1" and not disabled_retention and (payload.get("write_outcome") == "policy_declined"
+            or any(payload.get(key) == "retention_disabled" for key in
+                   ("load_outcome", "inspection_outcome", "selection_reason"))):
+        raise SchemaValidationError("Disabled-retention outcomes require the no-persistence policy.")
+    _require_string(payload.get("purpose"), "memory.purpose")
+    if payload.get("scope") not in {"personal", "shared", "session", "root"}:
+        raise SchemaValidationError("Invalid memory operation scope.")
+    if payload["scope"] == "personal" or operation == "retrieve":
+        _require_string(actor_id, "memory.actor_id")
+    if payload["phase"] == "started":
+        if "status" in payload:
+            raise SchemaValidationError("A memory start cannot claim a terminal status.")
+        return
+    status = payload.get("status")
+    if status not in {"completed", "failed", "missing", "skipped", "unsupported", "rejected"}:
+        raise SchemaValidationError("Invalid memory terminal status.")
+    related = payload.get("related_model_operation_ids")
+    _require_string_list(related, "memory.related_model_operation_ids")
+    if disabled_retention and _validate_disabled_retention(payload, operation, status):
+        return
+    if operation == "retrieve" and status not in {"completed", "failed"}:
+        raise SchemaValidationError("Invalid retrieval outcome.")
+    if operation == "retrieve" and status == "completed":
+        text = payload.get("contribution_text")
+        if not isinstance(text, str):
+            raise SchemaValidationError("Retrieval requires exact contribution text.")
+        if payload.get("contribution_sha256") != hashlib.sha256(text.encode("utf-8")).hexdigest():
+            raise SchemaValidationError("Memory contribution hash mismatch.")
+        refs = payload.get("records_read")
+        _validate_memory_references(refs)
+        expected_bytes = len(json.dumps(refs, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":")).encode("utf-8")) if refs else 0
+        _require_int(payload.get("memory_bytes"), "memory.memory_bytes", minimum=0)
+        _require_int(payload.get("rendered_bytes"), "memory.rendered_bytes", minimum=0)
+        if payload.get("memory_bytes") != expected_bytes or payload.get("rendered_bytes") != len(text.encode("utf-8")):
+            raise SchemaValidationError("Memory contribution byte measurements disagree.")
+        if payload.get("selection") != ("content" if refs else "empty"):
+            raise SchemaValidationError("Memory selection outcome disagrees with references.")
+    if operation == "load":
+        if status not in {"completed", "missing", "failed"}:
+            raise SchemaValidationError("Invalid load outcome.")
+        _validate_memory_references(payload.get("records_read"))
+        for name in ("state_hash_before", "state_hash_after"):
+            if name not in payload:
+                raise SchemaValidationError("Load requires explicit state identities.")
+            if payload[name] is not None:
+                _require_sha256(payload[name], f"memory.{name}")
+        if status == "missing" and (payload["state_hash_after"] is not None or payload["records_read"]):
+            raise SchemaValidationError("A missing source cannot have loaded state.")
+        if status == "completed" and payload["state_hash_after"] is None:
+            raise SchemaValidationError("Completed load requires a state identity.")
+    if operation == "write":
+        for name in ("state_hash_before", "state_hash_after", "proposed_growth_bytes"):
+            if name not in payload:
+                raise SchemaValidationError("Write requires explicit state and proposed growth.")
+        if payload["state_hash_before"] is not None:
+            _require_sha256(payload["state_hash_before"], "memory.state_hash_before")
+        if payload["proposed_growth_bytes"] is not None:
+            _require_int(payload["proposed_growth_bytes"], "memory.proposed_growth_bytes", minimum=0)
+        elif payload.get("write_outcome") != "preparation_failed":
+            raise SchemaValidationError("Prepared writes require proposed growth.")
+        persistence = payload.get("persistence")
+        outcome = payload.get("write_outcome")
+        if persistence not in {"unchanged", "persisted", "unknown"} or outcome not in {
+            "completed", "budget_rejected", "stale_state", "preparation_failed",
+            "authorization_failed", "storage_failed", "accounting_failed",
+        }:
+            raise SchemaValidationError("Invalid write outcome or persistence.")
+        _validate_memory_references(payload.get("records_written"))
+        growth = payload.get("growth_bytes")
+        if persistence == "unknown":
+            if growth is not None:
+                raise SchemaValidationError("Unknown persistence requires unknown growth.")
+        else:
+            _require_int(growth, "memory.growth_bytes", minimum=0)
+        if payload.get("accounting_status") not in {"not_applied", "completed", "failed"}:
+            raise SchemaValidationError("Invalid write accounting status.")
+        if persistence != "persisted" and payload["accounting_status"] != "not_applied":
+            raise SchemaValidationError("Unconfirmed writes cannot claim accounting.")
+        if persistence == "unchanged" and growth != 0:
+            raise SchemaValidationError("Unchanged storage has no actual growth.")
+        if outcome == "accounting_failed" and (persistence != "persisted" or payload["accounting_status"] != "failed"):
+            raise SchemaValidationError("Accounting failure requires confirmed persistence.")
+        if persistence == "unknown" and outcome != "storage_failed":
+            raise SchemaValidationError("Only storage failure can leave persistence unknown.")
+        if persistence == "persisted":
+            if growth != payload["proposed_growth_bytes"]:
+                raise SchemaValidationError("Persisted growth differs from prepared growth.")
+            _require_sha256(payload.get("state_hash_after"), "memory.state_hash_after")
+            if payload["accounting_status"] == "not_applied":
+                raise SchemaValidationError("Persisted state requires an accounting attempt.")
+        elif payload.get("state_hash_after") is not None or payload["records_written"]:
+            raise SchemaValidationError("Unconfirmed persistence cannot claim new records.")
+        expected_status = "completed" if outcome == "completed" else ("skipped" if outcome == "budget_rejected" else "failed")
+        if status != expected_status or (outcome == "completed" and (persistence != "persisted" or payload["accounting_status"] != "completed")):
+            raise SchemaValidationError("Write status contradicts its outcome.")
+        if outcome in {"budget_rejected", "stale_state", "preparation_failed", "authorization_failed"} and persistence != "unchanged":
+            raise SchemaValidationError("Rejected writes cannot persist.")
+    if operation == "inspect" and status not in {"completed", "failed"}:
+        raise SchemaValidationError("Invalid inspection outcome.")
+    if operation == "inspect" and status == "completed":
+        sources = payload.get("sources")
+        if not isinstance(sources, list):
+            raise SchemaValidationError("Inspection requires source reports.")
+        for source in sources:
+            if not isinstance(source, dict) or source.get("status") not in {"missing", "empty", "structured", "legacy", "invalid", "unreadable"}:
+                raise SchemaValidationError("Invalid inspection source outcome.")
+            _require_string(source.get("path"), "memory.source.path")
+            if source.get("scope") not in {"personal", "shared"}:
+                raise SchemaValidationError("Invalid inspection source scope.")
+            if source["scope"] == "personal":
+                _require_string(source.get("owner_id"), "memory.source.owner_id")
+            elif source.get("owner_id") is not None:
+                raise SchemaValidationError("Shared source cannot have a personal owner.")
+            for name in ("bytes_sha256", "state_sha256", "state_json", "references_json"):
+                if name not in source:
+                    raise SchemaValidationError("Inspection requires explicit source identities.")
+            available = source["status"] in {"empty", "structured", "legacy"}
+            if source["status"] in {"missing", "unreadable"}:
+                if source["bytes_sha256"] is not None:
+                    raise SchemaValidationError("Unread source cannot claim bytes.")
+            else:
+                _require_sha256(source["bytes_sha256"], "memory.source.bytes_sha256")
+            try:
+                references = _memory_json_loads(source["references_json"])
+                state = _memory_json_loads(source["state_json"]) if available else None
+            except (ValueError, TypeError) as exc:
+                raise SchemaValidationError("Invalid inspection state serialization.") from exc
+            _validate_memory_references(references)
+            if available:
+                if not isinstance(state, dict) or source["state_sha256"] != _memory_json_hash(state):
+                    raise SchemaValidationError("Inspection state hash mismatch.")
+                if (source["status"] == "structured") != bool(references):
+                    raise SchemaValidationError("Inspection classification disagrees with records.")
+                if any(ref["scope"] != source["scope"] or ref["path"] != source["path"]
+                       or ref.get("owner_id") != source.get("owner_id") for ref in references):
+                    raise SchemaValidationError("Inspection reference belongs to another source.")
+            elif source["state_sha256"] is not None or source["state_json"] is not None or references:
+                raise SchemaValidationError("Unavailable source cannot claim parsed state.")
+    if operation == "reset" and status != "failed":
+        if status != ("rejected" if payload.get("reset_outcome") == "rejected" else "completed"):
+            raise SchemaValidationError("Reset status contradicts its outcome.")
+        if payload.get("reset_outcome") not in {"created", "already_empty", "rejected"}:
+            raise SchemaValidationError("Invalid root initialization outcome.")
+    if operation == "consolidate" and status not in {"unsupported", "failed"}:
+        raise SchemaValidationError("Initial policies do not support consolidation.")
+
+
+def validate_memory_application(payload: Mapping[str, Any]) -> None:
+    """Validate the exact memory application recorded before a provider call."""
+    if payload.get("purpose") == "tool_followup":
+        _require_string(payload.get("parent_operation_id"), "provider.parent_operation_id")
+    application = _require_mapping(payload.get("memory_application"), "provider.memory_application")
+    text = application.get("text")
+    if not isinstance(text, str) or application.get("sha256") != hashlib.sha256(text.encode("utf-8")).hexdigest():
+        raise SchemaValidationError("Invalid provider memory text/hash.")
+    if text not in payload.get("system_prompt", ""):
+        raise SchemaValidationError("Recorded memory contribution is absent from the provider prompt.")
+    if payload.get("memory_rendered_bytes") != len(text.encode("utf-8")):
+        raise SchemaValidationError("Provider memory byte count disagrees with its text.")
+    _validate_memory_references(payload.get("memory_item_references"))
+    if application.get("mode") == "retrieved":
+        _require_uuid(application.get("operation_id"), "provider.memory_operation_id")
+    elif application.get("mode") == "lifecycle_skip":
+        if text != "No prior sessions." or application.get("operation_id") is not None or payload["memory_item_references"] or payload.get("purpose") not in {"personal_summary", "decision_extraction", "consensus_merge", "tool_followup"}:
+            raise SchemaValidationError("Invalid lifecycle memory omission.")
+    else:
+        raise SchemaValidationError("Unknown provider memory application mode.")

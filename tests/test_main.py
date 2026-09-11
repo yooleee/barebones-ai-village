@@ -6,7 +6,7 @@ import hashlib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -41,6 +41,9 @@ from village.config import ConfigError, load_config
 def test_run_session_accepts_explicit_roots_and_injected_agent_builder(tmp_path):
     """Programmatic execution should use caller-owned paths without loading YAML."""
     config = MagicMock(name="config")
+    config.experiment.memory_policy_name = "phase2a-structured"
+    config.experiment.memory_policy_version = "1.0"
+    config.cost_controls.memory_history_window = 3
     config.agents = {
         "haiku": SimpleNamespace(name="haiku", enabled=True),
     }
@@ -74,13 +77,13 @@ def test_run_session_accepts_explicit_roots_and_injected_agent_builder(tmp_path)
         )
 
     mock_load_memory.assert_called_once_with(
-        ["haiku"], recorder=recorder, memory_root=memory_root
+        ["haiku"], recorder=recorder, memory_root=memory_root, allow_migration=True
     )
     mock_chat_room.assert_called_once_with(
         agents=agents,
         cost_controller=mock_cost_controller.return_value,
         config=config,
-        memories=memories,
+        memory_context=ANY,
         recorder=recorder,
         memory_root=memory_root,
         log_root=log_root,
@@ -188,6 +191,9 @@ def test_main_wires_memory_and_cost_to_active_agents(
 ):
     """Only agents returned by the configured builder should receive runtime state."""
     config = MagicMock(name="config")
+    config.experiment.memory_policy_name = "phase2a-structured"
+    config.experiment.memory_policy_version = "1.0"
+    config.cost_controls.memory_history_window = 3
     config.agents = {
         name: SimpleNamespace(name=name, enabled=True) for name in agent_names
     }
@@ -228,7 +234,9 @@ def test_main_wires_memory_and_cost_to_active_agents(
         model_budget_gate=mock_cost_controller.return_value.budget_remaining,
         context_budget_gate=mock_cost_controller.return_value.context_within_budget,
     )
-    mock_load_memory.assert_called_once_with(agent_names, recorder=recorder)
+    mock_load_memory.assert_called_once_with(
+        agent_names, recorder=recorder, memory_root=None, allow_migration=True
+    )
     mock_cost_controller.assert_called_once_with(
         config=config,
         agent_names=agent_names,
@@ -238,7 +246,7 @@ def test_main_wires_memory_and_cost_to_active_agents(
         agents=agents,
         cost_controller=mock_cost_controller.return_value,
         config=config,
-        memories=memories,
+        memory_context=ANY,
         recorder=recorder,
     )
     mock_chat_room.return_value.run.assert_called_once_with("Test goal")
@@ -248,6 +256,9 @@ def test_main_wires_memory_and_cost_to_active_agents(
 def test_main_creates_recorder_before_provider_adapters():
     """Durable run creation must precede construction of any provider client."""
     config = MagicMock(name="config")
+    config.experiment.memory_policy_name = "phase2a-structured"
+    config.experiment.memory_policy_version = "1.0"
+    config.cost_controls.memory_history_window = 3
     config.agents = {
         "haiku": SimpleNamespace(name="haiku", enabled=True)
     }
@@ -567,3 +578,65 @@ def test_run_session_raises_startup_error_without_exiting(tmp_path):
     inspection = inspect_run_bundle(bundle)
     assert inspection.status is InspectionStatus.VALID
     assert inspection.termination_reason == "provider_failure"
+
+
+def test_memory_startup_failure_finalizes_before_provider_construction(tmp_path):
+    # Invalid disk state must produce terminal evidence, not an open run or provider failure.
+    config = load_config("config.yaml")
+    config.experiment.run_root = str(tmp_path / "runs")
+    root = tmp_path / "memory"
+    root.mkdir()
+    source = root / "haiku.json"
+    source.write_text('{"reflections": "invalid"}')
+    before = source.read_bytes()
+    builder = MagicMock()
+    with pytest.raises(main_module.SessionStartupError):
+        main_module.run_session(config, "G", memory_root=root, agent_builder=builder)
+    builder.assert_not_called()
+    assert source.read_bytes() == before
+    bundle = next((tmp_path / "runs").iterdir())
+    manifest = RunManifest.from_json((bundle / "manifest.json").read_text())
+    assert manifest.lifecycle.termination_reason is TerminationReason.RUNTIME_ERROR
+    assert all(stage.status is ShutdownStageStatus.SKIPPED for stage in manifest.lifecycle.shutdown_stages)
+    assert all("memory setup failed" in stage.reason for stage in manifest.lifecycle.shutdown_stages)
+    report = inspect_run_bundle(bundle)
+    assert report.status is InspectionStatus.VALID, report.issues
+
+
+def test_unsupported_policy_stops_before_run_creation_and_memory_access(tmp_path):
+    # Pure identity rejection must not create a run or touch a deliberately invalid source.
+    config = load_config("config.yaml")
+    config.experiment.memory_policy_name = "unimplemented"
+    config.experiment.run_root = str(tmp_path / "runs")
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "haiku.json").write_text("invalid")
+    builder = MagicMock()
+    with pytest.raises(main_module.SessionStartupError, match="Unsupported"):
+        main_module.run_session(config, "G", memory_root=root, agent_builder=builder)
+    builder.assert_not_called()
+    assert not (tmp_path / "runs").exists()
+    assert (root / "haiku.json").read_text() == "invalid"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_controlled_memory_startup_rejection_is_inspectable(tmp_path, legacy):
+    # Missing isolation and legacy input are configuration/data failures, never provider failures.
+    config = load_config("config.yaml")
+    config.experiment.run_root = str(tmp_path / "runs")
+    plan = _phase3_run_plan(config, "G")
+    root = None
+    if legacy:
+        root = tmp_path / "isolated"
+        root.mkdir()
+        (root / "haiku.json").write_text('{"summary": "old"}')
+    builder = MagicMock()
+    with pytest.raises(main_module.SessionStartupError, match="Memory startup"):
+        main_module.run_session(config, "G", run_plan=plan, memory_root=root, agent_builder=builder)
+    builder.assert_not_called()
+    bundle = next((tmp_path / "runs").iterdir())
+    report = inspect_run_bundle(bundle)
+    assert report.status is InspectionStatus.VALID, report.issues
+    assert report.termination_reason == "runtime_error"
+    if legacy:
+        assert (root / "haiku.json").read_text() == '{"summary": "old"}'

@@ -4,7 +4,7 @@
 
 **Roadmap phase:** Phase 1.5, Trustworthy Foundation
 
-**Evidence source:** `POEM_MEMORY_SEQUENCE_REPORT.md`
+**Evidence source:** [POEM_MEMORY_SEQUENCE_REPORT.md](POEM_MEMORY_SEQUENCE_REPORT.md)
 
 ## 1. Outcome
 
@@ -35,8 +35,8 @@ not require more paid model calls.
 - `village/chat_room.py`
 - `tests/test_agent.py`
 - `tests/test_chat_room.py`
-- `ROADMAP.md`
-- `PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md`
+- [ROADMAP.md](../../ROADMAP.md)
+- [PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md](PHASE1_5_EXPERIMENTAL_INTEGRITY_SCOPE.md)
 
 No provider adapter, memory storage schema, configuration file, or experiment log should change.
 

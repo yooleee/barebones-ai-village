@@ -281,13 +281,14 @@ def _assert_fixture_freeze(root: Path) -> None:
     import hashlib
     from experiment.fixtures import FIXTURE_INDEX_SCHEMA_VERSION
     from experiment.protocol import TASK_PROTOCOL_SCHEMA_VERSION, canonical_json_sha256
-    from experiment.schema import EXPERIMENT_SCHEMA_VERSION
+    from experiment.schema import SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS
 
     freeze = json.loads((root / 'frozen-fixtures.json').read_text())
     assert freeze['schema_name'] == 'ai-village-fixture-freeze'
     assert freeze['schema_version'] == '1.0.0'
     assert freeze['task_protocol_schema_version'] == TASK_PROTOCOL_SCHEMA_VERSION
-    assert freeze['experiment_schema_version'] == EXPERIMENT_SCHEMA_VERSION
+    assert freeze['experiment_schema_version'] == '1.6.0'
+    assert freeze['experiment_schema_version'] in SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS
     assert freeze['fixture_index_schema_version'] == FIXTURE_INDEX_SCHEMA_VERSION
     assert set(freeze['split_indexes']) == {split.value for split in TaskSplit}
     references = [*freeze['split_indexes'].values(), *freeze['task_definitions'], *freeze['rubrics']]

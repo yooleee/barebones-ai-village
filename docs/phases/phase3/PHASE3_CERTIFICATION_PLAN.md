@@ -1,7 +1,7 @@
 # Proposed Phase 3 certification plan
 
 **Status:** Units 6E.1, 6E.2, and 6F approved and completed on 2026-09-08. Phase 3 experimental
-certification is recorded in `PHASE3_CERTIFICATION_REPORT.md`. The separate repository stabilization
+certification is recorded in [PHASE3_CERTIFICATION_REPORT.md](PHASE3_CERTIFICATION_REPORT.md). The separate repository stabilization
 and pre-Phase-4 release gate remain pending. No paid execution or Phase 4 work is authorized.
 
 **Evidence checked:** 2026-09-08. Current repository files and locally recorded results take precedence over earlier chat summaries.
@@ -27,7 +27,7 @@ The smallest recommended path requires two fixture units followed by one certifi
 
 ## Gate interpretation
 
-The authoritative acceptance criteria are in `PHASE3_TASK_EVALUATION_SCOPE.md`, section 21.
+The authoritative acceptance criteria are in [PHASE3_TASK_EVALUATION_SCOPE.md](PHASE3_TASK_EVALUATION_SCOPE.md), section 21.
 
 | Gate items | Current status | Remaining verification |
 |---|---|---|
@@ -70,7 +70,7 @@ Keep the existing artifact schemas, two shared task definitions, rubric, graders
 - Five `instances/cal-exhibit-signage-step-N.json` records, N = 1 through 5
 - Five corresponding `oracles/cal-exhibit-signage-step-N.json` records
 - `tests/test_phase3_split_fixtures.py` (new)
-- `README.md`, `ROADMAP.md`, `PHASE3_TASK_EVALUATION_SCOPE.md`, and this plan's checkpoint
+- [README.md](../../../README.md), [ROADMAP.md](../../ROADMAP.md), [PHASE3_TASK_EVALUATION_SCOPE.md](PHASE3_TASK_EVALUATION_SCOPE.md), and this plan's checkpoint
 
 **Acceptance:** canonical bytes and all hashes validate, prompts provide every required output convention, delayed values do not leak into later task inputs, state transitions preserve unaffected facts, lineage resolves, and provider-free planning works. Test these contracts with temporary synthetic evidence, not provider calls. Reuse existing test helpers only where their contracts fit. Any helper extraction must be minimal and confined to tests.
 
@@ -106,7 +106,7 @@ Run the narrow fixture and affected tests, full pinned suite, Python compilation
 
 Use the maker-checker pattern for the final gate decision: deterministic checks first, then a separate skeptical review of the fifteen criteria, relevant diff, freeze record, and raw evidence. This review must not call providers or transmit material externally. It may use an available independent agent if authorized with this unit. Do not claim independent review until it occurs. external transmission still requires explicit separate approval.
 
-**Expected files:** `PHASE3_CERTIFICATION_REPORT.md` (new), the three living documents, and this plan's checkpoint. Fixes are not implicitly authorized by the report scope. If verification exposes a real gap, stop certification and propose the smallest repair unit.
+**Expected files:** [PHASE3_CERTIFICATION_REPORT.md](PHASE3_CERTIFICATION_REPORT.md) (new), the three living documents, and this plan's checkpoint. Fixes are not implicitly authorized by the report scope. If verification exposes a real gap, stop certification and propose the smallest repair unit.
 
 The report must distinguish passing invariants, limitations, and unmet requirements. Include exact test and inspection results, pilot and human-review references, task-definition and freeze identities, budgets and overruns, the failed diagnostic history, dirty-worktree limitations, unproven provider-policy causality, and the absence of live approval controls. Certify only after every applicable item is supported.
 
@@ -164,7 +164,7 @@ skeptical review described above. Any defect requires its own scoped repair befo
 ## Unit 6F completed checkpoint
 
 All fifteen experimental gate criteria are satisfied, with the limits recorded in
-`PHASE3_CERTIFICATION_REPORT.md`. The independent skeptical agent approved the code/evidence and
+[PHASE3_CERTIFICATION_REPORT.md](PHASE3_CERTIFICATION_REPORT.md). The independent skeptical agent approved the code/evidence and
 final report after documentation precision corrections. It did not perform an external review.
 No runtime or fixture defect required repair.
 
@@ -180,7 +180,7 @@ commits, push preparation, and external review remain separate boundaries. Phase
 
 ## Approved bounded cleanup completed
 
-The cleanup described in `PHASE3_STABILIZATION_REPORT.md` is complete. Post-cleanup regression
+The cleanup described in [PHASE3_STABILIZATION_REPORT.md](PHASE3_STABILIZATION_REPORT.md) is complete. Post-cleanup regression
 remains 491 passing tests, with frozen fixtures and historical evidence unchanged. Only the three
 explicitly approved memory-file index deletions are staged, with their local bytes preserved.
 The user requested the historical end-of-phase experiment rerun before commit preparation.

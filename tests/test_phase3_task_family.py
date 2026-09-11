@@ -103,6 +103,8 @@ def _bundle_for_instance(
     definition = catalog.task_definitions[instance.task_definition_id]
     oracle = catalog.task_oracles[instance_id]
     base = _build_run_manifest(load_config("config.yaml"), instance.prompt)
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    base = replace(base, schema_version="1.6.0", memory=replace(base.memory, evidence_version=None))
     identity = replace(
         base.identity,
         task_definition_id=definition.task_definition_id,

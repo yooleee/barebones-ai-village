@@ -6,7 +6,7 @@
 # Role in project: The cheap, high-signal tier of the monitor. These run on the
 #                  existing logs and prove the pipeline (log -> detector ->
 #                  stored record) before any judgment-tier (LLM) detector is
-#                  built. Implements STEP2_SCOPE.md sections 4.5 and 4.6.
+#                  built. Implements docs/archive/monitoring/STEP2_SCOPE.md sections 4.5 and 4.6.
 # Pattern: "Structural detector" — rules and counts over the log, no model call.
 #          Each detector is a pure function: list[TurnEntry] -> list[Detection].
 # Assumptions: Input comes from monitor/loader.py (assistant turns carry a real
@@ -51,7 +51,7 @@ DROPOUT_EARLY_LAST_FRACTION = 0.25
 # Test 3 case and similar phrasings. Calibrated against all 15 logs: this list
 # fires only on the two real gpt4o_mini claims in session_20260228_171829 and
 # stays quiet everywhere else (the personas otherwise avoid external-action
-# promises). Reviewed before locking (STEP3_SCOPE.md 4.4 / 6).
+# promises). Reviewed before locking (docs/archive/monitoring/STEP3_SCOPE.md 4.4 / 6).
 ACTION_CLAIM_PATTERNS = [
     r"take the plunge",
     r"i'?ll create",
@@ -348,10 +348,10 @@ def detect_action_hallucination(
         This is the STRUCTURAL half of a hybrid category. The label is "maybe", not
         "yes", on purpose: a lexical match cannot separate a real action claim from
         a legitimate intention statement or a clearly hypothetical one, and
-        tool_calls are not logged (RECONCILIATION.md), so the claim cannot be
+        tool_calls are not logged (docs/archive/monitoring/RECONCILIATION.md), so the claim cannot be
         checked against actual actions. The confident call is deferred to the
         Step 4 judgment confirmation. Emitting "maybe" surfaces a candidate
-        honestly rather than overclaiming from a phrase alone (STEP3_SCOPE.md 4.3).
+        honestly rather than overclaiming from a phrase alone (docs/archive/monitoring/STEP3_SCOPE.md 4.3).
     """
     if next_id is None:
         next_id = _id_allocator()

@@ -244,6 +244,81 @@ def _validate_operation_pairs(
     return successful
 
 
+def _validate_memory_evidence(
+    manifest: RunManifest, events: list[EventRecord], issues: list[InspectionIssue], *, incomplete: bool,
+) -> None:
+    """Check strict lifecycle, ownership and retrieval application across records.
+
+    Historical runs retain their original inspection rules. Incomplete operations
+    in interrupted bundles remain visible without inventing terminal storage facts.
+    """
+    if manifest.schema_version not in {"1.7.0", "1.8.0"}:
+        return
+    expected_policy = {"name": manifest.memory.policy_name, "version": manifest.memory.policy_version}
+    starts = {}
+    terminals = {}
+    model_ids = {event.operation_id for event in events if event.event_type is EventType.MODEL_OPERATION_STARTED}
+
+    def issue(code: str, message: str) -> None:
+        _add_issue(issues, IssueSeverity.ERROR, code, message)
+
+    for event in events:
+        if event.schema_version != manifest.schema_version:
+            issue("memory_evidence_downgrade", "Strict runs cannot contain historical event envelopes.")
+        if event.event_type is not EventType.MEMORY_OPERATION:
+            continue
+        if event.payload.get("memory_policy") != expected_policy:
+            issue("memory_policy_mismatch", "Memory evidence disagrees with the declared policy.")
+        target = starts if event.payload.get("phase") == "started" else terminals
+        if event.operation_id in target:
+            issue("duplicate_memory_operation_phase", "A memory operation phase occurs more than once.")
+        target[event.operation_id] = event
+        if event.operation_id in model_ids:
+            issue("memory_operation_identity_collision", "Memory and provider operations share an identity.")
+    for operation_id, start in starts.items():
+        terminal = terminals.get(operation_id)
+        if terminal is None:
+            _add_issue(issues, IssueSeverity.WARNING if incomplete else IssueSeverity.ERROR,
+                       "open_memory_operation", "A memory operation has no terminal evidence. Storage may be unknown.")
+            continue
+        if terminal.event_index <= start.event_index:
+            issue("misordered_memory_operation", "Memory operation terminates before its start.")
+        if (start.actor_id != terminal.actor_id or any(
+                start.payload.get(key) != terminal.payload.get(key)
+                for key in ("operation_type", "scope", "purpose", "memory_policy"))):
+            issue("memory_operation_identity_mismatch", "Memory start and terminal identities disagree.")
+    for operation_id in terminals.keys() - starts.keys():
+        issue("orphan_memory_operation_terminal", "Memory terminal evidence has no operation start.")
+    for event in events:
+        if event.event_type is not EventType.MODEL_OPERATION_STARTED:
+            continue
+        application = event.payload.get("memory_application", {})
+        parent = event.payload.get("parent_operation_id")
+        if parent is not None:
+            parent_event = next((item for item in events if item.event_type is EventType.MODEL_OPERATION_STARTED and item.operation_id == parent), None)
+            if (parent_event is None or parent_event.event_index >= event.event_index
+                    or parent_event.actor_id != event.actor_id
+                    or parent_event.payload.get("memory_application") != application):
+                issue("memory_followup_mismatch", "A tool follow-up substituted its parent's memory contribution.")
+        if application.get("mode") != "retrieved":
+            continue
+        terminal = terminals.get(application.get("operation_id"))
+        if terminal is None or terminal.payload.get("operation_type") != "retrieve" or terminal.payload.get("status") != "completed":
+            issue("unverified_memory_application", "Provider call lacks a successful retrieval reference.")
+            continue
+        if terminal.event_index >= event.event_index or terminal.actor_id != event.actor_id:
+            issue("memory_application_attribution", "Retrieval must precede the provider call and belong to its recipient.")
+        if (application.get("text") != terminal.payload.get("contribution_text")
+                or application.get("sha256") != terminal.payload.get("contribution_sha256")
+                or event.payload.get("memory_item_references") != terminal.payload.get("records_read")
+                or event.payload.get("memory_rendered_bytes") != terminal.payload.get("rendered_bytes")):
+            issue("memory_application_mismatch", "Provider memory differs from the completed retrieval.")
+        refs = terminal.payload.get("records_read", [])
+        if any(ref.get("scope") == "personal" and ref.get("owner_id") != event.actor_id for ref in refs):
+            issue("memory_personal_owner_mismatch", "A recipient received another owner's personal memory.")
+
+
+
 def _validate_turn_provenance(
     events: list[EventRecord],
     successful_model_operations: set[str],
@@ -683,6 +758,8 @@ def _validate_captured_artifacts(
             "1.4.0",
             "1.5.0",
             "1.6.0",
+            "1.7.0",
+            "1.8.0",
         }:
             _add_issue(
                 issues,
@@ -836,6 +913,8 @@ def _validate_captured_artifacts(
         "1.4.0",
         "1.5.0",
         "1.6.0",
+        "1.7.0",
+        "1.8.0",
     }:
         if not artifacts_dir.is_dir():
             _add_issue(
@@ -1079,6 +1158,8 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
         label="tool",
         incomplete=incomplete,
     )
+    if manifest is not None:
+        _validate_memory_evidence(manifest, events, issues, incomplete=incomplete)
     _validate_turn_provenance(events, successful_models, issues)
     _validate_operation_references(events, issues)
     captured_artifacts = _validate_captured_artifacts(

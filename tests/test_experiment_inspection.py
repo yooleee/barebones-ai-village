@@ -51,6 +51,8 @@ def _bundle(
         load_config("config.yaml"),
         "Produce one inspection artifact.",
     )
+    # These hand-authored Phase 3 events intentionally exercise schema 1.6 compatibility.
+    manifest = replace(manifest, schema_version="1.6.0", memory=replace(manifest.memory, evidence_version=None))
     manifest = replace(
         manifest,
         lifecycle=replace(

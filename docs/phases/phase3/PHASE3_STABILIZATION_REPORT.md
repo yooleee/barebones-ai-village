@@ -70,8 +70,8 @@ clean, committed pre-Phase-4 baseline. No push, external handoff, or Phase 4 wor
 ## Requested end-of-phase experiment rerun
 
 The historical protocol is implemented by `scripts/run_phase2_live_validation.py` and documented
-in `PHASE2_LIVE_REPLICATION_REPORT.md`, `POEM_REPLICATION_REPORT.md`, and
-`POEM_MEMORY_SEQUENCE_REPORT.md`. It contains 15 autonomous sessions:
+in [PHASE2_LIVE_REPLICATION_REPORT.md](../../archive/phase2/PHASE2_LIVE_REPLICATION_REPORT.md), [POEM_REPLICATION_REPORT.md](../../archive/phase1/POEM_REPLICATION_REPORT.md), and
+[POEM_MEMORY_SEQUENCE_REPORT.md](../../archive/phase1/POEM_MEMORY_SEQUENCE_REPORT.md). It contains 15 autonomous sessions:
 
 1. Three smoke runs, each with empty isolated memory.
 2. Three independent raven-poem runs, each with empty isolated memory.
@@ -114,7 +114,7 @@ The user approved exact plan hash
 Execution stopped after five sessions when Gemini returned three empty-text responses during the
 second independent poem run. All five bundles are valid. The true recorded cost is $0.1209903,
 including the stopped session omitted from the legacy harness study total. Normal memory and old
-evidence remain unchanged. See `PHASE3_LIVE_REPLICATION_REPORT.md`. The remaining ten sessions
+evidence remain unchanged. See [PHASE3_LIVE_REPLICATION_REPORT.md](PHASE3_LIVE_REPLICATION_REPORT.md). The remaining ten sessions
 were not executed. A scoped harness-accounting repair and separate new-plan approval precede retry.
 
 ## Harness accounting repair verified (2026-09-08)
@@ -128,7 +128,7 @@ bring the focused harness suite to 15 passed (0.65 seconds) and the complete sui
 integrity issues. All 277 pre-cleanup evidence files and local normal-memory bytes are unchanged.
 
 The repair does not resolve Gemini's empty-text responses. The fifteen-session workload remains
-incomplete and no additional paid call was made. See `PHASE3_LIVE_REPLICATION_REPORT.md` for the
+incomplete and no additional paid call was made. See [PHASE3_LIVE_REPLICATION_REPORT.md](PHASE3_LIVE_REPLICATION_REPORT.md) for the
 accounting guarantees and persistence limitation. The three approved memory removals remain the
 only staged changes. No commit, push, external report, or Phase 4 implementation has occurred.
 
@@ -143,7 +143,7 @@ All fifteen new bundles and the prior 34 passed inspection with zero issues. Nor
 all 277 pre-cleanup evidence hashes are unchanged. The source fingerprint matched throughout
 execution. Reports changed only afterward, and `git diff --check` passed.
 
-See `PHASE3_LIVE_REPLICATION_REPORT.md` for exact plan, run IDs, costs, response diagnostics, and
+See [PHASE3_LIVE_REPLICATION_REPORT.md](PHASE3_LIVE_REPLICATION_REPORT.md) for exact plan, run IDs, costs, response diagnostics, and
 limitations. The historical workload is complete. This does not establish poem quality or memory-policy
 performance. The last full offline suite remains 501 passed. Commit preparation and the remaining
 pre-Phase-4 release checkpoints remain pending. No further paid run is authorized by these results.
@@ -156,7 +156,7 @@ commit tasks. Testing is closed with the intermittent empty-text limitation pres
 audit requires no further production cleanup, deletion, consolidation, dependency change, or
 Phase 4 interface. The stale roadmap instruction to rerun the development pilot was replaced with
 the current release steps. The exact retained file list and proposed commit boundaries are in
-`PHASE3_COMMIT_PLAN.md`.
+[PHASE3_COMMIT_PLAN.md](PHASE3_COMMIT_PLAN.md).
 
 Final checks passed 75 focused tests in 5.48 seconds and all 501 tests in 9.45 seconds. All 54 Python
 files compiled in memory. Package imports passed. All 49 representative bundles passed inspection

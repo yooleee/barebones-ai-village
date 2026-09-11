@@ -696,6 +696,12 @@ def build_development_plan(
 ) -> SequencePlan:
     """Build the one-agent development condition without constructing providers."""
     try:
+        main_module.memory_module.resolve_memory_policy(
+            config.experiment.memory_policy_name, config.experiment.memory_policy_version,
+        )
+    except main_module.memory_module.MemoryContextError as exc:
+        raise PilotPlanError("Unsupported memory policy configuration.") from exc
+    try:
         agent = config.agents[agent_id]
         sequence = fixtures.sequences[SEQUENCE_ID]
         first_instance = fixtures.task_instances[sequence.task_instance_ids[0]]

@@ -195,5 +195,5 @@ aggregation/persistence tests on maintained verification grading. The active fro
 unchanged. Post-cleanup checks passed 139 focused tests, 491 full-suite tests, compilation of 54
 files, ordinary-mode smoke, and all 29 historical inspections with zero issues. All five live
 deterministic results still pass. The three normal-memory files are untracked and preserved locally.
-See `PHASE3_STABILIZATION_REPORT.md` for scope, exact results and remaining release boundaries.
+See [PHASE3_STABILIZATION_REPORT.md](PHASE3_STABILIZATION_REPORT.md) for scope, exact results and remaining release boundaries.
 Phase 3 remains experimentally certified. No commit or Phase 4 implementation has occurred.

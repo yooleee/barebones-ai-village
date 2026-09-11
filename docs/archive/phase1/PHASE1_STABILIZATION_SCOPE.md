@@ -172,7 +172,7 @@ inside the runtime.
 - `village/cost_controller.py`
 - `tests/test_chat_room.py`
 - `tests/test_cost_controller.py`
-- `ROADMAP.md`
+- [ROADMAP.md](../../ROADMAP.md)
 
 **Acceptance checks:**
 
@@ -204,13 +204,13 @@ honestly, refresh operational documentation, and run the complete Phase 1 regres
 - `monitor/loader.py`
 - `config.yaml`
 - `.env.example`
-- `PRICING.md`
-- `README.md`
+- [PRICING.md](../../reference/PRICING.md)
+- [README.md](../../../README.md)
 - `requirements.txt`
 - `tests/test_agent.py`
 - `tests/test_chat_room.py`
 - `tests/test_detectors_structural.py`
-- `ROADMAP.md`
+- [ROADMAP.md](../../ROADMAP.md)
 
 **Acceptance checks:**
 

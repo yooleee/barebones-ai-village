@@ -31,6 +31,7 @@ from experiment.schema import (
     OutcomeRecord,
     RunManifest,
     RunState,
+    SchemaValidationError,
     TaskSemantic,
 )
 
@@ -773,6 +774,9 @@ class RunBundleRecorder:
         self._failed = False
         self._finalized = False
         self._captured_artifacts: list[ArtifactRecord] = []
+        self._memory_starts: dict[str, EventRecord] = {}
+        self._memory_terminals: dict[str, EventRecord] = {}
+        self._provider_starts: dict[str, EventRecord] = {}
         self._event_file: TextIO
 
         root = Path(run_root)
@@ -856,6 +860,66 @@ class RunBundleRecorder:
             pass
         self._closed = True
 
+    def _validate_memory_links(self, event: EventRecord) -> None:
+        """Reject inconsistent operation links before recording authorizes effects.
+
+        Args:
+            event: Locally validated event proposed for durable append.
+
+        Why:
+            Only previously synchronized records may authorize memory application.
+            Offline inspection remains independent of these live registries.
+        """
+        if self._manifest.schema_version not in {"1.7.0", "1.8.0"}:
+            return
+        payload = event.payload
+        if event.event_type is EventType.MEMORY_OPERATION:
+            expected = {"name": self._manifest.memory.policy_name,
+                        "version": self._manifest.memory.policy_version}
+            if payload["memory_policy"] != expected:
+                raise SchemaValidationError("Memory policy differs from manifest.")
+            if event.operation_id in self._provider_starts:
+                raise SchemaValidationError("Memory/provider operation identity collision.")
+            if payload["phase"] == "started":
+                if event.operation_id in self._memory_starts:
+                    raise SchemaValidationError("Duplicate memory start.")
+            else:
+                start = self._memory_starts.get(event.operation_id)
+                if start is None or event.operation_id in self._memory_terminals:
+                    raise SchemaValidationError("Missing start or duplicate memory terminal.")
+                if start.actor_id != event.actor_id or any(
+                    start.payload.get(key) != payload.get(key)
+                    for key in ("operation_type", "scope", "purpose", "memory_policy")
+                ):
+                    raise SchemaValidationError("Memory operation identity changed.")
+        if event.event_type is not EventType.MODEL_OPERATION_STARTED:
+            return
+        if event.operation_id in self._memory_starts or event.operation_id in self._provider_starts:
+            raise SchemaValidationError("Duplicate provider operation identity.")
+        application = payload["memory_application"]
+        parent_id = payload.get("parent_operation_id")
+        if parent_id is not None:
+            parent = self._provider_starts.get(parent_id)
+            if (parent is None or parent.actor_id != event.actor_id
+                    or parent.payload.get("memory_application") != application):
+                raise SchemaValidationError("Follow-up memory differs from its parent.")
+        if application["mode"] != "retrieved":
+            return
+        retrieval = self._memory_terminals.get(application["operation_id"])
+        if (retrieval is None or retrieval.actor_id != event.actor_id
+                or retrieval.payload.get("operation_type") != "retrieve"
+                or retrieval.payload.get("status") != "completed"):
+            raise SchemaValidationError("Provider lacks completed recipient retrieval.")
+        source = retrieval.payload
+        if (application["text"] != source["contribution_text"]
+                or application["sha256"] != source["contribution_sha256"]
+                or payload["memory_item_references"] != source["records_read"]
+                or payload["memory_rendered_bytes"] != source["rendered_bytes"]):
+            raise SchemaValidationError("Provider memory differs from retrieval.")
+        if any(ref["scope"] == "personal" and ref.get("owner_id") != event.actor_id
+               for ref in source["records_read"]):
+            raise SchemaValidationError("Personal memory belongs to another recipient.")
+
     def record_event(
         self,
         event_type: EventType,
@@ -882,15 +946,21 @@ class RunBundleRecorder:
             cannot create collisions or gaps between successful appends.
         """
         self._ensure_active()
-        event = EventRecord(
-            run_id=self._manifest.run_id,
-            event_index=self._next_event_index,
-            timestamp=timestamp or _utc_now(),
-            event_type=event_type,
-            payload=payload,
-            actor_id=actor_id,
-            operation_id=operation_id,
-        )
+        try:
+            event = EventRecord(
+                run_id=self._manifest.run_id,
+                event_index=self._next_event_index,
+                timestamp=timestamp or _utc_now(),
+                event_type=event_type,
+                payload=payload,
+                actor_id=actor_id,
+                operation_id=operation_id,
+                schema_version=self._manifest.schema_version,
+            )
+            self._validate_memory_links(event)
+        except SchemaValidationError as exc:
+            self._mark_failed()
+            raise RecorderStateError("Event validation failed. Recording stopped.") from exc
         try:
             self._event_file.write(event.to_json() + "\n")
             self._event_file.flush()
@@ -900,6 +970,12 @@ class RunBundleRecorder:
             raise RecorderWriteError(
                 f"Failed to append {self.events_path.name}: {exc}"
             ) from exc
+        if self._manifest.schema_version in {"1.7.0", "1.8.0"}:
+            if event.event_type is EventType.MEMORY_OPERATION:
+                registry = self._memory_starts if payload["phase"] == "started" else self._memory_terminals
+                registry[event.operation_id] = event
+            elif event.event_type is EventType.MODEL_OPERATION_STARTED:
+                self._provider_starts[event.operation_id] = event
         self._next_event_index += 1
         return event
 

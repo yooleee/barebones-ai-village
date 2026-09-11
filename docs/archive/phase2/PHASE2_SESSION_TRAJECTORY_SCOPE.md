@@ -6,10 +6,10 @@
 
 **Primary evidence:**
 
-- `ROADMAP.md`
-- `POEM_MEMORY_SEQUENCE_REPORT.md`
-- `PHASE2_LIVE_REPLICATION_REPORT.md`
-- `AIVillage_Monitoring_Schema.md`
+- [ROADMAP.md](../../ROADMAP.md)
+- [POEM_MEMORY_SEQUENCE_REPORT.md](../phase1/POEM_MEMORY_SEQUENCE_REPORT.md)
+- [PHASE2_LIVE_REPLICATION_REPORT.md](PHASE2_LIVE_REPLICATION_REPORT.md)
+- [AIVillage_Monitoring_Schema.md](../monitoring/AIVillage_Monitoring_Schema.md)
 - the 27 existing JSONL session logs
 
 ## 1. Outcome
@@ -485,7 +485,7 @@ project suite passed 188 tests in the pinned virtual environment.
 - `experiment/__init__.py`
 - `experiment/schema.py`
 - `tests/test_experiment_schema.py`
-- `PHASE2_SESSION_TRAJECTORY_SCOPE.md`
+- [PHASE2_SESSION_TRAJECTORY_SCOPE.md](PHASE2_SESSION_TRAJECTORY_SCOPE.md)
 
 Implement enums, record dataclasses, explicit validation, and JSON round trips. Include fixtures for
 a normal run, consensus without an artifact, and an unevaluated run.
@@ -607,9 +607,9 @@ also reproduced 21 detections across all 27 unchanged historical logs.
 - `scripts/inspect_run_bundle.py`
 - `tests/test_experiment_inspection.py`
 - focused lifecycle tests
-- `README.md`
-- `ROADMAP.md`
-- `PHASE2_SESSION_TRAJECTORY_SCOPE.md`
+- [README.md](../../../README.md)
+- [ROADMAP.md](../../ROADMAP.md)
+- [PHASE2_SESSION_TRAJECTORY_SCOPE.md](PHASE2_SESSION_TRAJECTORY_SCOPE.md)
 - narrow configuration documentation as needed
 
 Document bundle inspection, privacy, schema versioning, incomplete-run recovery, and how to supply
@@ -731,7 +731,7 @@ The approved post-gate live replication completed on 2026-09-04 after repairing 
 response path. All 15 restarted sessions produced valid inspected bundles, all 309 started model
 operations reached a terminal event, and normal project memory was unchanged. The complete study
 cost an estimated $0.421557. Thirteen sessions reached consensus and two exhausted their round
-budget. `PHASE2_LIVE_REPLICATION_REPORT.md` contains the comparison with the Phase 1 test protocol
+budget. [PHASE2_LIVE_REPLICATION_REPORT.md](PHASE2_LIVE_REPLICATION_REPORT.md) contains the comparison with the Phase 1 test protocol
 and the evidence behind the following Phase 3 requirements:
 
 - propagate the recorded task semantic into the runtime prompt

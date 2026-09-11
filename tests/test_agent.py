@@ -528,14 +528,14 @@ class TestBuildSystemPrompt:
 
         assert first != second
 
-    def test_agent_wrapper_uses_configured_memory_window(self):
+    @patch("village.agent.anthropic.Anthropic")
+    def test_agent_wrapper_uses_configured_memory_window(self, mock_client):
         """Agent prompt assembly should honor the runtime memory-window setting."""
-        agent = MagicMock(spec=Agent)
-        agent.config = _make_agent_config()
-        agent.thinking_enabled = False
-        agent.user_input_enabled = False
-        agent.web_search_enabled = False
-        agent.memory_history_window = 1
+        # Exercise the real adapter with only the external SDK constructor replaced.
+        agent = ClaudeAgent(
+            _make_agent_config(), thinking_enabled=False,
+            user_input_enabled=False, memory_history_window=1,
+        )
         personal = {
             "session_count": 2,
             "reflections": [
@@ -1441,3 +1441,99 @@ class TestBuildAgents:
 
         with pytest.raises(ValueError, match="no enabled agents"):
             agent_module.build_agents(_make_build_config({"haiku": disabled}))
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_prepared_memory_drives_prompt_and_separate_byte_measurements(mock_client):
+    # A prepared snapshot takes precedence over later changes to legacy input objects.
+    from village.memory import prepare_memory_contribution
+
+    personal = {"reflections": [{"summary": "Keep café", "my_contributions": "A"}]}
+    contribution = prepare_memory_contribution("haiku", personal, None, window=1)
+    personal["reflections"][0]["summary"] = "Changed"
+    agent = ClaudeAgent(_make_agent_config(), thinking_enabled=False)
+    prompt = agent.build_system_prompt("G", memory_contribution=contribution)
+    usage = agent.measure_context_bytes([], "G", memory_contribution=contribution)
+    assert "Keep café" in prompt
+    assert "Changed" not in prompt
+    assert usage.memory_bytes == contribution.memory_bytes
+    assert usage.memory_rendered_bytes == contribution.rendered_bytes
+    assert usage.total_bytes == len(prompt.encode("utf-8")) + 2  # Empty history is [].
+
+
+@pytest.mark.parametrize("provider", ["claude", "openai", "gemini"])
+def test_provider_prompt_and_evidence_share_prepared_memory(provider, tmp_path):
+    # Fake SDK responses exercise each real adapter without credentials or network access.
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    import json
+
+    recorder = MagicMock()
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict("os.environ", {"GOOGLE_API_KEY": "fake-key"}))
+        if provider == "claude":
+            client = stack.enter_context(patch("village.agent.anthropic.Anthropic")).return_value
+            client.messages.create.return_value = SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="Done")], stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+            )
+            cls, owner = ClaudeAgent, "haiku"
+        elif provider == "openai":
+            client = stack.enter_context(patch("village.agent.openai.OpenAI")).return_value
+            client.chat.completions.create.return_value = SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="Done", tool_calls=None))],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
+            )
+            cls, owner = OpenAIAgent, "gpt4o_mini"
+        else:
+            client = stack.enter_context(patch("village.agent.genai.Client")).return_value
+            client.models.generate_content.return_value = SimpleNamespace(
+                text="Done", candidates=[SimpleNamespace(content=SimpleNamespace(parts=[]))],
+                usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=2),
+            )
+            cls, owner = GeminiAgent, "gemini_flash"
+        agent = cls(
+            _make_agent_config(owner), thinking_enabled=False, memory_history_window=1,
+            recorder=recorder, memory_root=tmp_path,
+            cost_estimator=lambda *_: 0, usage_recorder=lambda *_: None,
+        )
+        personal = {"reflections": [{"summary": "Excluded"}, {"summary": "Retained café"}]}
+        shared = {"decisions": [{"items": ["Shared choice"]}]}
+        measured = agent.measure_context_bytes([], "G", personal, shared)
+        agent.generate([], "G", personal, shared)
+        event = recorder.record_event.call_args_list[0].args[1]
+        refs = event["memory_item_references"]
+        assert [ref["json_pointer"] for ref in refs] == ["/decisions/0", "/reflections/1"]
+        assert refs[1]["owner_id"] == owner
+        assert refs[1]["content"] == {"summary": "Retained café"}
+        assert "Excluded" not in event["system_prompt"]
+        assert "Retained café" in event["system_prompt"]
+        assert "Shared choice" in event["system_prompt"]
+        assert event["memory_rendered_bytes"] == measured.memory_rendered_bytes
+        assert measured.memory_bytes == len(json.dumps(
+            refs, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8"))
+        if provider == "claude":
+            sent = client.messages.create.call_args.kwargs["system"]
+        elif provider == "openai":
+            sent = client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        else:
+            sent = client.models.generate_content.call_args.kwargs["config"].system_instruction
+        assert sent == event["system_prompt"]
+        assert measured.total_bytes == len(sent.encode("utf-8")) + 2
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_agent_rejects_another_recipients_contribution_before_provider(mock_client):
+    # Accidental cross-agent forwarding must not deliver private memory to the wrong model.
+    from village.memory import MemoryContextError, prepare_memory_contribution
+
+    agent = ClaudeAgent(_make_agent_config("haiku"), thinking_enabled=False)
+    contribution = prepare_memory_contribution(
+        "mini", {"reflections": [{"summary": "Private"}]}, None, window=1,
+    )
+    with pytest.raises(MemoryContextError):
+        agent.measure_context_bytes([], "G", memory_contribution=contribution)
+    with pytest.raises(MemoryContextError):
+        agent.generate([], "G", memory_contribution=contribution)
+    mock_client.return_value.messages.create.assert_not_called()

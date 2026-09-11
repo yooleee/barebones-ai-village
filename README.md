@@ -6,29 +6,41 @@ runs.
 
 The project began as a way to learn multi-agent orchestration from first principles without a
 framework. It is now becoming a controlled experimental platform for comparing memory
-architectures on long-horizon model tasks.
+architectures used by multiple models cooperating on long-horizon tasks.
 
-> **Current direction.** Memory design is the primary experimental variable. The project will
-> progress from no-memory and recent-context controls through free-form, structured, retrieval,
-> consolidation, learned-controller, and parametric-memory approaches. The village remains the
-> execution environment. Existing monitoring and multi-agent comparison work becomes supporting
-> evaluation infrastructure and a later research track. See `ROADMAP.md` for the canonical phased
-> plan. The reconciliation, schema, handoff, and Step documents are retained as historical design
-> records.
+> **Current direction.** The cooperative group is the primary experimental subject, and memory
+> structure is the primary variable. Single-model runs provide controls and diagnostic evidence.
+> The next stages establish replaceable memory, integrate discussion with attributable task
+> submissions, and compare simple memory baselines on cooperative tasks. Retrieval, consolidation,
+> learned controllers, and parametric continual learning are later extensions, not prerequisites
+> for cooperative memory comparisons. See [ROADMAP.md](docs/ROADMAP.md) for the phased plan.
+> Earlier reconciliation, schema, handoff, and Step documents remain historical design records.
 
-**Phase 3 experimental gate satisfied (2026-09-08).** The [certification report](PHASE3_CERTIFICATION_REPORT.md)
-records all fifteen criteria, 491 passing regression tests, 29 valid historical bundles, and the
-independent agent review. The bounded cleanup has passed re-verification. Protocol and frozen fixtures are anchored in
-commit `33411f2`, accounting in `4489957`, and memory untracking in `730a7dd`. Push readiness and
-external review remain release checkpoints. Phase 4 is
-blocked until the separate pre-Phase-4 release gate is met.
+**Phase 3 is closed. Phase 4 passed its offline gate, with post-phase closure pending.** The [certification report](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md)
+records the experimental gate. Cleanup, accepted reruns, verification, all four commits through
+`6383111`, push and approved external delivery are complete. The user accepted Phase 3 closure.
+[Phase 4 scope](docs/phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md) records the accepted design and
+implemented slices. Session-owned retrieval passes one recipient-bound contribution through the
+budget check and provider call. Startup now resolves the policy and validates memory before provider
+construction. Controlled runs reject legacy input unchanged and require an isolated memory root.
+Unexpected memory errors stop further calls and writes while preserving available evidence.
+Policy-owned writes now budget and persist one prepared state, reject stale sources, and distinguish
+storage from recording failures. Operator inspection is read-only, reset initializes only fresh or
+empty isolated roots, and consolidation reports unsupported. The selected policy now declares its
+sources and owns startup loading. Versioned operation evidence now pairs memory starts and results
+and links exact retrieval contributions to provider calls. Configuration now selects either
+structured memory or no persistence. No persistence preserves conversation history and allowed
+artifacts while skipping persistence-related shutdown work. Matched offline two-model sessions
+verify task, budget, lineage, approval and ownership invariants. The
+[Unit 4E audit](docs/phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) records acceptance evidence and limits. The latest full suite passed 684 offline tests. The [post-phase diagnostic](docs/phases/phase4/PHASE4_LIVE_REPLICATION_REPORT.md) records the failed diagnostic attempts, repaired stop check and user-accepted 15-session retry. Bounded cleanup is verified. Commit planning and Phase 4 closure remain pending. Further implementation requires a separately reviewed unit. Documentation is organized
+through the [documentation index](docs/README.md).
 
 After the initial five-session stop and accounting repair, a separately approved repeat completed
 all fifteen historical-workload sessions for an estimated $0.51707505. Three isolated Gemini
 empty-text responses recurred, each followed by a text response. All 49 inspected bundles are valid.
 The user accepted the repeat and closed Phase 3 testing. Final pre-commit verification passed 501
 tests. The four commit boundaries were approved. The original failed batch remains unchanged. See the
-[live replication report](PHASE3_LIVE_REPLICATION_REPORT.md) for reconciled costs and limitations.
+[live replication report](docs/phases/phase3/PHASE3_LIVE_REPLICATION_REPORT.md) for reconciled costs and limitations.
 
 ---
 
@@ -79,11 +91,11 @@ Fifteen exploratory sessions were logged across Phase 1 and Phase 2a, covering c
 technical debate, collaborative design, memory persistence, and debugging. Key findings and the
 historical session-by-session analysis are documented in:
 
-- `TESTING_LOG.md`: detailed per-session observations, bugs, and fixes
-- `PHASE_1_RETROSPECTIVE.md`: summary of what worked, what broke, and Phase 2 directions
-- `POEM_REPLICATION_REPORT.md` and `POEM_MEMORY_SEQUENCE_REPORT.md`: the end-of-Phase-1 live
+- [TESTING_LOG.md](docs/archive/phase1/TESTING_LOG.md): detailed per-session observations, bugs, and fixes
+- [PHASE_1_RETROSPECTIVE.md](docs/archive/phase1/PHASE_1_RETROSPECTIVE.md): summary of what worked, what broke, and Phase 2 directions
+- [POEM_REPLICATION_REPORT.md](docs/archive/phase1/POEM_REPLICATION_REPORT.md) and [POEM_MEMORY_SEQUENCE_REPORT.md](docs/archive/phase1/POEM_MEMORY_SEQUENCE_REPORT.md): the end-of-Phase-1 live
   baselines
-- `PHASE2_LIVE_REPLICATION_REPORT.md`: the repaired 15-session Phase 2 replay and comparison
+- [PHASE2_LIVE_REPLICATION_REPORT.md](docs/archive/phase2/PHASE2_LIVE_REPLICATION_REPORT.md): the repaired 15-session Phase 2 replay and comparison
 
 ---
 
@@ -185,7 +197,7 @@ turn order.
 ### Pricing freshness
 
 The configured standard text rates were checked against official provider documentation on
-2026-09-03. See `PRICING.md` for sources, known estimate limitations, and the repeatable refresh
+2026-09-03. See [PRICING.md](docs/reference/PRICING.md) for sources, known estimate limitations, and the repeatable refresh
 procedure. Recheck prices before billed experiment batches and at least every 30 days while
 experiments are active.
 
@@ -299,6 +311,12 @@ The ordinary `python main.py` command remains the real-time village. It displays
 it arrives. With `user_input_enabled: true`, it prompts the user after every full agent round. The
 user may send a message, press Enter to observe, or enter `goal: <new goal>` to redirect the session.
 With `user_input_enabled: false`, the same visible conversation runs autonomously.
+
+The existing village demonstrates multi-model interaction. The successful formal Phase 3 pilot
+used one agent to validate the task protocol. Live integration of cooperative discussion with
+formal submissions and grading remains to be validated in Phase 5A. The current small tasks test
+specific infrastructure guarantees. Later tasks must make information transfer, delayed recall,
+decision preservation, and unresolved disagreements consequential across stages or sessions.
 
 The Phase 3 development pilot is a separate autonomous experimental path. Human messages are
 disabled because they would change the condition being measured. Its operator workflow has four
@@ -483,9 +501,17 @@ not a general secret scanner and cannot prove that arbitrary prompt or model tex
 credential or private data. Keep credentials in the gitignored `.env` file and never place them in
 task prompts, tool arguments, memory, or evaluator notes.
 
-New experiment records use schema version `1.6.0`. The reader continues to accept immutable Phase 2
+Both runtime policies now record schema `1.8.0` with memory-evidence `1.1`.
+The default policy remains `phase2a-structured`, version `1.0`. To select no persistence, set
+`experiment.memory_policy_name` to `no-persistence`, keeping `memory_policy_version` at `1.0`. The reader continues to accept immutable Phase 2
 `1.0.0` bundles, Unit 2 `1.1.0` bundles, artifact-era `1.2.0` bundles, budget-era `1.3.0` bundles,
-grader-era `1.4.0` bundles, and source-binding `1.5.0` bundles without inventing later facts.
+grader-era `1.4.0` bundles, source-binding `1.5.0` bundles, task-input `1.6.0` bundles, and
+memory-evidence `1.7.0` bundles without inventing later facts. Frozen Phase 3 fixture manifests retain `1.6.0`. New runtime manifests declare
+the strict evidence version. Memory starts precede operations, successful retrieval records preserve
+exact text, hashes, ordered references and byte counts, and provider starts link to that contribution.
+Both the live recorder and read-only inspector check operation relationships. Interrupted records
+remain incomplete. They do not establish whether an unrecorded storage outcome persisted.
+Optional operator evidence requires an external versioned recorder outside the target memory root.
 Monitor outputs retain their separate `0.1` schema and detector versions. Readers reject unsupported
 experiment versions clearly. Patch versions may add compatible optional fields, minor versions may
 add compatible vocabulary, and major versions indicate incompatible meanings or required fields.
@@ -600,7 +626,7 @@ by the author at that checkpoint. Unit 6F later supplied the separate skeptical 
 establish statistical power or matched empirical difficulty.
 
 Unit 6F certified the Phase 3 experimental gate on 2026-09-08. See the
-[certification report](PHASE3_CERTIFICATION_REPORT.md) for evidence and limitations, including absent
+[certification report](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md) for evidence and limitations, including absent
 live approvals, unmeasured calibration difficulty, and the dirty source state of prior runs.
 The separate repository stabilization gate remains open. The project still has no
 controlled memory-policy interface, statistical comparison layer, or parametric training pipeline.

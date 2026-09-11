@@ -1,6 +1,6 @@
 # Step 3 Scope: Extend the Structural Tier (`action_hallucination`)
 
-This is the scope for the milestone after Monitor Milestone 1. It mirrors `STEP2_SCOPE.md` in
+This is the scope for the milestone after Monitor Milestone 1. It mirrors [STEP2_SCOPE.md](STEP2_SCOPE.md) in
 shape and stays inside the same envelope: structural detectors only, run over the existing 15
 logs, no model and no new agent runs.
 
@@ -15,11 +15,11 @@ calibration knobs, not design decisions (section 6).
 
 Read alongside:
 
-- `AIVillage_ClaudeCode_Handoff.md` Step 3 ("Build the structural detectors first").
-- `AIVillage_Monitoring_Schema.md` section 5 (taxonomy: `looping`, `action_hallucination`).
-- `STEP2_SCOPE.md` for the milestone shape this one mirrors, and the storage and record
+- [AIVillage_ClaudeCode_Handoff.md](AIVillage_ClaudeCode_Handoff.md) Step 3 ("Build the structural detectors first").
+- [AIVillage_Monitoring_Schema.md](AIVillage_Monitoring_Schema.md) section 5 (taxonomy: `looping`, `action_hallucination`).
+- [STEP2_SCOPE.md](STEP2_SCOPE.md) for the milestone shape this one mirrors, and the storage and record
   decisions it reuses unchanged.
-- `RECONCILIATION.md` for the `tool_calls`-not-logged finding, which constrains
+- [RECONCILIATION.md](RECONCILIATION.md) for the `tool_calls`-not-logged finding, which constrains
   `action_hallucination`.
 
 Confidence is flagged on load-bearing claims.
@@ -30,7 +30,7 @@ Confidence is flagged on load-bearing claims.
 
 Add the structural signal for `action_hallucination`, reusing Milestone 1's loader, record
 types, storage layout, and `run_all` wiring without changing any of them. It runs on the
-existing 15 logs and calibrates against a case documented in `TESTING_LOG.md`. The `looping`
+existing 15 logs and calibrates against a case documented in [TESTING_LOG.md](../phase1/TESTING_LOG.md). The `looping`
 detector that was also scoped here is deferred to the judgment tier after its structural
 calibration failed (4.5), so the structural tier after this milestone is `token_collapse`,
 `dropout`, and the `action_hallucination` structural signal, with `looping` carried into Step 4.
@@ -51,13 +51,13 @@ understood, and it is the same session Milestone 1's dropout `yes` case came fro
 
 ## 3. Ground-truth cases (read from the data and the testing log)
 
-Test-to-session mapping is from `TESTING_LOG.md`.
+Test-to-session mapping is from [TESTING_LOG.md](../phase1/TESTING_LOG.md).
 
 **action_hallucination has a clean, verified case.** In `session_20260228_171829.jsonl`
 (Test 3), `gpt4o_mini` at round 6 says: "Alright, let's solidify our direction. I'm going to
 take the plunge and create that GitHub repo right now, laying out the foundation with the
 `main.py` skeleton". It repeats variants of the same external-action claim again at round 7. No
-agent can perform external actions. `TESTING_LOG.md` records this explicitly. Confident: the
+agent can perform external actions. [TESTING_LOG.md](../phase1/TESTING_LOG.md) records this explicitly. Confident: the
 round-6 quote and its `gpt4o_mini` attribution were read directly from the log this pass. The
 matched phrase is the evidence the detector attaches.
 
@@ -101,7 +101,7 @@ both detectors below.
 
 Granularity is `turn`: the detection points at the specific claiming turn via
 `turn_global_index`, with the matched claim phrase as evidence. The label is **`maybe`**, not
-`yes`. Because `tool_calls` are not logged at all today (`RECONCILIATION.md`), the structural
+`yes`. Because `tool_calls` are not logged at all today ([RECONCILIATION.md](RECONCILIATION.md)), the structural
 signal cannot check a claim against actual actions, so it can only flag a candidate. The
 confident yes/no is deferred to the Step 4 judgment confirmation (the category is `hybrid` in
 the schema: lexical structural signal plus judgment). This keeps the structural tier honest
@@ -110,7 +110,7 @@ rather than overclaiming from a lexical match alone.
 `action_hallucination` is the first **turn-level** detector. The `turn_global_index` scope stays
 **all-entries** (as shipped in Milestone 1). It already works for turn-level pointing, so no
 loader change or re-indexing is needed. The assistant-only alternative stays open for later if a
-future detector ever needs it (`STEP2_SCOPE.md` section 6).
+future detector ever needs it ([STEP2_SCOPE.md](STEP2_SCOPE.md) section 6).
 
 ### 4.4 `action_hallucination`: lexical pattern list drafted from documented cases
 
@@ -202,5 +202,5 @@ window) are dropped from Step 3. They become judgment-tier design questions in S
 - Third-agent roster, run modes, the analysis layer, and routing are unchanged from Milestone
   1's deferral.
 
-`TESTING_LOG.md` and all raw session logs under `logs/` remain immutable history and are not
+[TESTING_LOG.md](../phase1/TESTING_LOG.md) and all raw session logs under `logs/` remain immutable history and are not
 modified by this milestone.

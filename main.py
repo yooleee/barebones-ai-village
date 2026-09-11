@@ -360,6 +360,7 @@ def _build_run_manifest(
         context_hash=task_context_sha256(rendered_context),
     )
     return RunManifest(
+        schema_version="1.8.0",
         run_id=run_id,
         created_at=now,
         identity=identity,
@@ -390,10 +391,13 @@ def _build_run_manifest(
             ),
         ),
         memory=MemoryCondition(
+            evidence_version="1.1",
             policy_name=experiment.memory_policy_name,
             policy_version=experiment.memory_policy_version,
             parameters={"history_window": controls.memory_history_window},
-            requested_sources=memory_module.memory_source_paths(
+            requested_sources=memory_module.resolve_memory_policy(
+                experiment.memory_policy_name, experiment.memory_policy_version,
+            ).requested_sources(
                 [agent.name for agent in active_configs],
                 memory_root=memory_root,
             ),
@@ -419,27 +423,45 @@ def _build_run_manifest(
     )
 
 
-def _finalize_startup_failure(recorder: RunBundleRecorder, error: Exception) -> None:
-    """Record provider-construction failure without attempting conversation.
+def _finalize_startup_failure(
+    recorder: RunBundleRecorder, error: Exception, *,
+    stage: str = "provider", termination_reason: TerminationReason = TerminationReason.PROVIDER_FAILURE,
+) -> None:
+    """Record classified startup failure without attempting conversation or shutdown.
 
     Args:
         recorder: Active recorder created before provider construction.
-        error: Exception raised while constructing the configured adapters.
+        error: Startup exception, with bounded messages for memory errors.
+        stage: Memory or provider setup, recorded separately from runtime termination.
+        termination_reason: Honest classification for the failed startup stage.
 
     Returns:
         None.
 
     Why:
         A created bundle should not remain ambiguously running when startup exits
-        through a known provider initialization failure.
+        through a known memory or provider initialization failure.
     """
+    message = "Memory startup validation or loading failed." if stage == "memory" else str(error)[:500]
+    if stage == "memory":
+        for shutdown_stage in recorder.manifest.lifecycle.requested_shutdown_stages:
+            recorder.record_event(
+                EventType.SHUTDOWN_STAGE,
+                {"stage": shutdown_stage.value, "status": ShutdownStageStatus.SKIPPED.value,
+                 "reason": "Memory startup failed before shutdown.",
+                 "related_model_operation_ids": []},
+            )
     finished_at = _utc_now()
     recorder.record_event(
         EventType.RUN_FINISHED,
         {
-            "termination_reason": TerminationReason.PROVIDER_FAILURE.value,
+            "termination_reason": termination_reason.value,
             "exception_category": type(error).__name__,
-            "safe_message": str(error)[:500],
+            "safe_message": message,
+            "failure_stage": stage,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "estimated_cost_usd": 0.0,
             "completed_rounds": 0,
         },
         timestamp=finished_at,
@@ -452,17 +474,17 @@ def _finalize_startup_failure(recorder: RunBundleRecorder, error: Exception) -> 
             finished_at=finished_at,
             completed_rounds=0,
             final_goal=initial.final_goal,
-            termination_reason=TerminationReason.PROVIDER_FAILURE,
+            termination_reason=termination_reason,
             requested_shutdown_stages=initial.requested_shutdown_stages,
             shutdown_stages=[
                 ShutdownStageResult(
-                    stage=stage,
+                    stage=shutdown_stage,
                     status=ShutdownStageStatus.SKIPPED,
-                    reason="Run ended before shutdown because provider setup failed.",
+                    reason=f"Run ended before shutdown because {stage} setup failed.",
                 )
-                for stage in initial.requested_shutdown_stages
+                for shutdown_stage in initial.requested_shutdown_stages
             ],
-            error_summary=f"{type(error).__name__}: {str(error)[:500]}",
+            error_summary=f"{type(error).__name__}: {message}",
         )
     )
 
@@ -522,6 +544,12 @@ def run_session(
         YAML loading, terminal prompting, and ``sys.exit`` in ``main`` preserves
         the interactive interface while making controlled execution composable.
     """
+    try:
+        context_type = memory_module.resolve_memory_policy(
+            config.experiment.memory_policy_name, config.experiment.memory_policy_version,
+        )
+    except memory_module.MemoryContextError as exc:
+        raise SessionStartupError("Unsupported memory policy configuration.") from exc
     active_configs = [agent for agent in config.agents.values() if agent.enabled]
     agent_names = [agent.name for agent in active_configs]
     cost_controller = CostController(
@@ -544,12 +572,20 @@ def run_session(
         ) from exc
 
     try:
-        memory_kwargs = {"recorder": recorder}
-        if memory_root is not None:
-            memory_kwargs["memory_root"] = memory_root
-        memories = memory_module.load_all(agent_names, **memory_kwargs)
+        memory_context = context_type.load(
+            agent_names, window=config.cost_controls.memory_history_window,
+            memory_root=memory_root, allow_migration=run_plan is None, recorder=recorder,
+        )
     except RecorderError as exc:
         raise SessionStartupError(f"Failed to record startup memory: {exc}") from exc
+    except Exception as exc:
+        try:
+            _finalize_startup_failure(
+                recorder, exc, stage="memory", termination_reason=TerminationReason.RUNTIME_ERROR,
+            )
+        except RecorderError as recorder_error:
+            raise SessionStartupError("Failed to record memory startup failure.") from recorder_error
+        raise SessionStartupError("Memory startup validation or loading failed.") from exc
 
     builder = agent_builder or build_agents
     try:
@@ -579,7 +615,7 @@ def run_session(
         "agents": agents,
         "cost_controller": cost_controller,
         "config": config,
-        "memories": memories,
+        "memory_context": memory_context,
         "recorder": recorder,
     }
     if memory_root is not None:

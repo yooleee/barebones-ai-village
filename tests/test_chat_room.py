@@ -448,6 +448,8 @@ class TestExperimentTurnRecording:
         """One visible model response should produce one assistant commit event."""
         mock_log.return_value = (Path("/tmp/test.jsonl"), MagicMock())
         recorder = MagicMock()
+        recorder.manifest.memory.policy_name = "phase2a-structured"
+        recorder.manifest.memory.policy_version = "1.0"
         recorder.failed = False
         agent = _make_mock_agent("haiku", message="Done.\n[COMPLETE]")
         room = _make_room(agents=[agent], max_turns=1, recorder=recorder)
@@ -515,7 +517,10 @@ class TestExperimentTurnRecording:
             if event.event_type is EventType.ARTIFACT_CAPTURED
         )
         artifact = captured.payload["artifact"]
-        assert artifact["producing_event_indices"] == [3]
+        assert artifact["producing_event_indices"] == [
+            event.event_index for event in events
+            if event.event_type is EventType.TURN_COMMITTED and event.payload["role"] == "assistant"
+        ]
         assert artifact["producing_model_operation_id"] == "operation-haiku"
         assert artifact["disposition"] == ArtifactDisposition.PRODUCED.value
         assert (recorder.bundle_path / artifact["relative_path"]).read_bytes() == (
@@ -1309,6 +1314,7 @@ class TestPurposeAwareRuntimeBudgets:
             for event in events
             if event.event_type is EventType.MEMORY_OPERATION
             and event.payload["operation_type"] == "write"
+            and event.payload["phase"] == "finished"
         ]
         shutdown_events = [
             event
@@ -1441,6 +1447,8 @@ class TestPurposeAwareRuntimeBudgets:
         config.agents["haiku"].provider = "anthropic"
         cost = CostController(config, ["haiku"])
         recorder = MagicMock()
+        recorder.manifest.memory.policy_name = "phase2a-structured"
+        recorder.manifest.memory.policy_version = "1.0"
         recorder.failed = False
 
         def record_event(event_type, *_args, **_kwargs):
@@ -1959,6 +1967,11 @@ class TestSessionLifecycle:
             },
             "shared": {"session_count": 5, "decisions": []},
         }
+        # The supplied startup snapshot must represent the actual backing files.
+        memory_module.MEMORY_DIR.mkdir(parents=True)
+        for name, value in memories["personal"].items():
+            (memory_module.MEMORY_DIR / f"{name}.json").write_text(json.dumps(value))
+        (memory_module.MEMORY_DIR / "shared.json").write_text(json.dumps(memories["shared"]))
         room = _make_room(max_turns=1, memories=memories)
 
         room.run("Test goal")
@@ -2086,3 +2099,338 @@ class TestSessionLifecycle:
         assert room.session_state is not None
         assert room.session_state.termination_reason is TerminationReason.ERROR
         mock_summary.assert_called_once()
+
+
+@pytest.mark.parametrize("formal", [False, True])
+@pytest.mark.parametrize("invalid_container", [False, True])
+@patch("village.agent.anthropic.Anthropic")
+def test_memory_error_stops_without_retry_or_shutdown_and_preserves_evidence(
+    mock_sdk, tmp_path, formal, invalid_container,
+):
+    # One valid model turn precedes a malformed second agent's memory. Keep that
+    # evidence, but do not turn the memory error into retries or shutdown writes.
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.agents = {name: cfg for name, cfg in config.agents.items() if name != "gemini_flash"}
+    for cfg in config.agents.values():
+        cfg.provider = "anthropic"
+    memory_root = tmp_path / "isolated"
+    memory_root.mkdir()
+    sentinel = memory_root / "unchanged.txt"
+    sentinel.write_text("preserve")
+    recorder = RunBundleRecorder(tmp_path / "runs", _build_run_manifest(config, "G", memory_root=memory_root))
+    cost = CostController(
+        config, list(config.agents),
+        _memory_integration_budget(shutdown_calls=2) if formal else None,
+    )
+    agents = [ClaudeAgent(
+        cfg, thinking_enabled=False, recorder=recorder,
+        cost_estimator=cost.estimate_cost, usage_recorder=cost.record,
+    ) for cfg in config.agents.values()]
+    mock_sdk.return_value.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="First contribution")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    )
+    memories = {"personal": {"haiku": None, "gpt4o_mini": {"reflections": "invalid"}}}
+    if invalid_container:
+        memories = {"personal": []}  # A snapshot error before any model turn.
+    room = ChatRoom(agents, cost, config, memories, recorder=recorder,
+                    memory_root=memory_root, log_root=tmp_path / "logs")
+    with pytest.raises(memory_module.MemoryContextError):
+        room.run("G")
+    expected_calls = 0 if invalid_container else 1
+    assert mock_sdk.return_value.messages.create.call_count == expected_calls
+    assert sorted(p.name for p in memory_root.iterdir()) == ["unchanged.txt"]
+    assert sentinel.read_text() == "preserve"
+    assert room.session_state.termination_reason is TerminationReason.ERROR
+    result = inspect_run_bundle(recorder.bundle_path)
+    assert result.status is InspectionStatus.VALID, result.issues
+    manifest = RunManifest.from_json((recorder.bundle_path / "manifest.json").read_text())
+    assert manifest.lifecycle.termination_reason is ExperimentTerminationReason.RUNTIME_ERROR
+    assert all(stage.status is ShutdownStageStatus.SKIPPED for stage in manifest.lifecycle.shutdown_stages)
+    events = [EventRecord.from_json(line) for line in (recorder.bundle_path / "events.jsonl").read_text().splitlines()]
+    assert sum(event.event_type is EventType.MODEL_OPERATION_FINISHED for event in events) == expected_calls
+    errors = [event for event in events if event.event_type is EventType.MEMORY_OPERATION]
+    if invalid_container:
+        assert errors == []  # Binding failed before any policy operation was invoked.
+    else:
+        assert len(errors) == 4  # Successful first retrieval and failed second retrieval, both paired.
+        assert errors[-1].payload["status"] == "failed"
+
+
+def _memory_integration_budget(memory_bytes=2000, shutdown_calls=0):
+    """Declare small offline limits for real pre-call gates, without a live provider."""
+    return BudgetPlan(
+        context_max_bytes_per_call=10000, memory_max_bytes_per_call=memory_bytes,
+        memory_state_max_bytes=0, inference_max_calls=2, inference_max_tokens=100,
+        inference_max_cost_usd=None, shutdown_max_calls=shutdown_calls,
+        shutdown_max_tokens=100 if shutdown_calls else 0, shutdown_max_cost_usd=None,
+        evaluation_max_calls=0, evaluation_max_tokens=0, evaluation_max_cost_usd=0.0,
+        tool_max_calls=0, tool_max_result_bytes=0,
+    )
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_two_agent_session_forwards_exact_budgeted_snapshots(mock_sdk, tmp_path):
+    # Instrument the real adapter boundary to observe snapshot identity. Only the
+    # external SDK is mocked, and the actual budget controller and session loop run.
+    memories = {"personal": {
+        "haiku": {"reflections": [{"summary": "A private"}]},
+        "gpt4o_mini": {"reflections": [{"summary": "B private"}]},
+    }, "shared": {"decisions": [{"items": ["Shared plan"]}]}}
+
+    class ObservedClaude(ClaudeAgent):
+        def measure_context_bytes(self, *args, **kwargs):
+            self.measured_contribution = kwargs["memory_contribution"]
+            measured = super().measure_context_bytes(*args, **kwargs)
+            # Mutating the original loaded state between gate and generation must
+            # not change either this call or the other agent's session snapshot.
+            memories["personal"]["gpt4o_mini"]["reflections"][0]["summary"] = "Mutated"
+            return measured
+
+        def generate(self, *args, **kwargs):
+            assert kwargs["memory_contribution"] is self.measured_contribution
+            return super().generate(*args, **kwargs)
+
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.agents.pop("gemini_flash")
+    cost = CostController(config, list(config.agents), _memory_integration_budget())
+    agents = [ObservedClaude(cfg, thinking_enabled=False) for cfg in config.agents.values()]
+    mock_sdk.return_value.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="Done\n[COMPLETE]")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    )
+    room = ChatRoom(agents, cost, config, memories, log_root=tmp_path / "logs")
+    state = room.run("G")
+    assert state.termination_reason is TerminationReason.CONSENSUS
+    sent = [call.kwargs["system"] for call in mock_sdk.return_value.messages.create.call_args_list]
+    assert len(sent) == 2
+    assert "A private" in sent[0] and "B private" not in sent[0]
+    assert "B private" in sent[1] and "A private" not in sent[1]
+    assert all("Shared plan" in prompt and "Mutated" not in prompt for prompt in sent)
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_session_rejects_real_over_budget_contribution_before_provider(mock_sdk):
+    # A one-byte allowance rejects real serialized memory evidence, without model use.
+    config = _make_config(max_turns=1)
+    agent = ClaudeAgent(config.agents["haiku"], thinking_enabled=False)
+    cost = CostController(config, ["haiku"], _memory_integration_budget(memory_bytes=1))
+    room = ChatRoom([agent], cost, config, {
+        "personal": {"haiku": {"reflections": [{"summary": "Remember"}]}},
+    })
+    assert room._generate_with_budget(agent, history=[], goal="G") is None
+    mock_sdk.return_value.messages.create.assert_not_called()
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_shutdown_gate_measures_exact_empty_memory_prompt(mock_sdk):
+    # Shutdown must measure its own prompt, not conversation completion/repair controls.
+    from village.agent import _build_system_prompt
+
+    config = _make_config(max_turns=1)
+    expected = _build_system_prompt(
+        persona="persona", goal="Summarize", thinking_enabled=False,
+        include_completion=False, user_input_enabled=True,
+    )
+    budget = replace(_memory_integration_budget(memory_bytes=0, shutdown_calls=1),
+                     context_max_bytes_per_call=len(expected.encode("utf-8")) + 2)
+    agent = ClaudeAgent(config.agents["haiku"], thinking_enabled=False)
+    cost = CostController(config, ["haiku"], budget)
+    room = ChatRoom([agent], cost, config, {
+        "personal": {"haiku": {"reflections": [{"summary": "Private content"}]}},
+    }, task_context="Task should be absent")
+    room._artifact_submission_feedback = "Repair should be absent"
+    mock_sdk.return_value.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="Summary")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    )
+    assert room._generate_with_budget(
+        agent, history=[], goal="Summarize", purpose=ModelOperationPurpose.PERSONAL_SUMMARY,
+    ) is not None
+    assert mock_sdk.return_value.messages.create.call_args.kwargs["system"] == expected
+
+
+@pytest.mark.parametrize("mismatch", ["roster", "window", "root"])
+@patch("village.agent.anthropic.Anthropic")
+def test_prevalidated_context_rejects_changed_session_settings(mock_sdk, tmp_path, mismatch):
+    # A validated startup snapshot cannot be reused for a different session configuration.
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    root = tmp_path / "source"
+    context = memory_module.StructuredMemoryContext(
+        ["other"] if mismatch == "roster" else ["haiku"], {},
+        window=1 if mismatch == "window" else config.cost_controls.memory_history_window,
+        memory_root=tmp_path / "other" if mismatch == "root" else root,
+    )
+    agent = ClaudeAgent(config.agents["haiku"], thinking_enabled=False)
+    room = ChatRoom([agent], CostController(config, ["haiku"]), config, {},
+                    memory_context=context, memory_root=root, log_root=tmp_path / "logs")
+    with pytest.raises(memory_module.MemoryContextError, match="match"):
+        room.run("G")
+    mock_sdk.return_value.messages.create.assert_not_called()
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("failure", ["storage", "stale"])
+@pytest.mark.parametrize("formal", [False, True])
+@patch("village.agent.anthropic.Anthropic")
+def test_shutdown_write_failure_stops_later_agents_with_inspectable_evidence(
+    mock_sdk, tmp_path, monkeypatch, failure, formal,
+):
+    # Use real adapters, accounting, recorder and shutdown. Only SDK/OS boundaries fail.
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.agents.pop("gemini_flash")
+    for cfg in config.agents.values():
+        cfg.provider = "anthropic"
+    root = tmp_path / "isolated"
+    root.mkdir()
+    recorder = RunBundleRecorder(tmp_path / "runs", _build_run_manifest(config, "G", memory_root=root))
+    budget = replace(_memory_integration_budget(shutdown_calls=6), memory_state_max_bytes=10000) if formal else None
+    cost = CostController(config, list(config.agents), budget)
+    agents = [ClaudeAgent(cfg, thinking_enabled=False, recorder=recorder,
+                         cost_estimator=cost.estimate_cost, usage_recorder=cost.record)
+              for cfg in config.agents.values()]
+    calls = []
+
+    def provider_response(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 3 and failure == "stale":
+            (root / "haiku.json").write_text('{"session_count":99,"reflections":[]}')
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="A contribution")], stop_reason="end_turn",
+            usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+        )
+
+    original_replace = memory_module.os.replace
+
+    def replace_file(source, destination):
+        if Path(destination) == root / "haiku.json" and failure == "storage":
+            raise OSError("simulated storage failure")
+        return original_replace(source, destination)
+
+    mock_sdk.return_value.messages.create.side_effect = provider_response
+    monkeypatch.setattr(memory_module.os, "replace", replace_file)
+    room = ChatRoom(agents, cost, config, {"personal": {}}, recorder=recorder,
+                    memory_root=root, log_root=tmp_path / "logs")
+    with pytest.raises(memory_module.MemoryWriteError):
+        room.run("G")
+    assert len(calls) == 3  # Two conversation calls and the first personal summary only.
+    assert not (root / "gpt4o_mini.json").exists()
+    assert not (root / "shared.json").exists()
+    assert cost.get_report().memory_state_growth_bytes == 0
+    if failure == "stale":
+        assert json.loads((root / "haiku.json").read_text())["session_count"] == 99
+    else:
+        assert not (root / "haiku.json").exists()
+    assert room.session_state.termination_reason is TerminationReason.ERROR
+    inspection = inspect_run_bundle(recorder.bundle_path)
+    assert inspection.status is InspectionStatus.VALID, inspection.issues
+    events = [EventRecord.from_json(line) for line in recorder.events_path.read_text().splitlines()]
+    writes = [event for event in events if event.event_type is EventType.MEMORY_OPERATION
+              and event.payload["operation_type"] == "write" and event.payload["phase"] == "finished"]
+    assert len(writes) == 1
+    assert writes[0].payload["write_outcome"] == ("storage_failed" if failure == "storage" else "stale_state")
+    manifest = RunManifest.from_json((recorder.bundle_path / "manifest.json").read_text())
+    assert manifest.lifecycle.termination_reason is ExperimentTerminationReason.RUNTIME_ERROR
+    assert any(stage.status is ShutdownStageStatus.FAILED for stage in manifest.lifecycle.shutdown_stages)
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_recording_failure_after_memory_replacement_stops_with_actual_growth(
+    mock_sdk, tmp_path, monkeypatch,
+):
+    # The event sink's synchronization fails only after the first memory file exists.
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.agents.pop("gemini_flash")
+    for cfg in config.agents.values():
+        cfg.provider = "anthropic"
+    root = tmp_path / "isolated"
+    recorder = RunBundleRecorder(tmp_path / "runs", _build_run_manifest(config, "G", memory_root=root))
+    cost = CostController(config, list(config.agents))
+    agents = [ClaudeAgent(cfg, thinking_enabled=False, recorder=recorder,
+                         cost_estimator=cost.estimate_cost, usage_recorder=cost.record)
+              for cfg in config.agents.values()]
+    mock_sdk.return_value.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="A contribution")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    )
+    original_sync = memory_module.os.fsync
+
+    def fail_event_sync(descriptor):
+        if (root / "haiku.json").exists():
+            raise OSError("event storage unavailable")
+        return original_sync(descriptor)
+
+    monkeypatch.setattr(memory_module.os, "fsync", fail_event_sync)
+    room = ChatRoom(agents, cost, config, {"personal": {}}, recorder=recorder,
+                    memory_root=root, log_root=tmp_path / "logs")
+    with pytest.raises(RecorderWriteError):
+        room.run("G")
+    assert recorder.failed
+    assert mock_sdk.return_value.messages.create.call_count == 3
+    assert (root / "haiku.json").exists()
+    assert not (root / "gpt4o_mini.json").exists()
+    assert not (root / "shared.json").exists()
+    assert cost.get_report().memory_state_growth_bytes > 0
+    assert room.session_state.termination_reason is TerminationReason.ERROR
+    # A failed evidence sink must not masquerade as a successfully finalized bundle.
+    manifest = RunManifest.from_json((recorder.bundle_path / "manifest.json").read_text())
+    assert manifest.lifecycle.state is RunState.RUNNING
+    assert manifest.lifecycle.finished_at is None
+
+
+@patch("village.agent.anthropic.Anthropic")
+def test_room_uses_supplied_loaded_policy_without_dictionary_or_reload(mock_sdk, tmp_path):
+    # A public policy subtype observes requests on the exact instance handed to the room.
+    requests = []
+
+    class ObservedPolicy(memory_module.StructuredMemoryContext):
+        def retrieve(self, agent_id):
+            requests.append((self, agent_id))
+            return super().retrieve(agent_id)
+
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    config.agents.pop("gemini_flash")
+    root = tmp_path / "condition"
+    root.mkdir()
+    (root / "haiku.json").write_text('{"reflections":[{"summary":"A private"}]}')
+    (root / "gpt4o_mini.json").write_text('{"reflections":[{"summary":"B private"}]}')
+    policy = ObservedPolicy.load(
+        list(config.agents), memory_root=root, window=config.cost_controls.memory_history_window,
+        allow_migration=False,
+    )
+    # A later disk edit must not replace the loaded snapshot during room construction.
+    (root / "haiku.json").write_text('{"reflections":[{"summary":"later disk edit"}]}')
+    cost = CostController(config, list(config.agents), _memory_integration_budget())
+    agents = [ClaudeAgent(cfg, thinking_enabled=False) for cfg in config.agents.values()]
+    mock_sdk.return_value.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="Done\n[COMPLETE]")], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    )
+    room = ChatRoom(agents, cost, config, memory_context=policy,
+                    memory_root=root, log_root=tmp_path / "logs")
+    room.run("G")
+    assert requests == [(policy, "haiku"), (policy, "gpt4o_mini")]
+    prompts = [call.kwargs["system"] for call in mock_sdk.return_value.messages.create.call_args_list]
+    assert len(prompts) == 2
+    assert "A private" in prompts[0] and "B private" not in prompts[0]
+    assert "B private" in prompts[1] and "A private" not in prompts[1]
+    assert all("later disk edit" not in prompt for prompt in prompts)
+
+
+def test_room_requires_explicit_policy_or_legacy_memory(tmp_path):
+    # Making the legacy argument optional must not create a silent empty-memory condition.
+    config = _make_config(max_turns=1)
+    config.cost_controls.user_input_enabled = False
+    agent = _make_mock_agent("haiku")
+    cost = CostController(config, ["haiku"])
+    room = ChatRoom([agent], cost, config, log_root=tmp_path / "logs")
+    with pytest.raises(memory_module.MemoryContextError):
+        room.run("G")
+    agent.generate.assert_not_called()
+    assert room.session_state.termination_reason is TerminationReason.ERROR

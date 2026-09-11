@@ -124,7 +124,7 @@ def accounting_harness(tmp_path, monkeypatch):
     return runner
 
 
-@pytest.mark.parametrize("failure", ["agent_failure", "runtime_error", "memory_boundary", "invalid_bundle", "metadata_write", "interrupt", "protected_memory"])
+@pytest.mark.parametrize("failure", ["agent_failure", "runtime_error", "memory_boundary", "invalid_bundle", "metadata_write", "interrupt", "protected_memory", "provider_consensus", "provider_budget_exhausted"])
 def test_stopped_attempt_keeps_usage_and_prevents_successor(accounting_harness, tmp_path, monkeypatch, failure):
     from types import SimpleNamespace
     from experiment.inspection import InspectionStatus
@@ -149,6 +149,9 @@ def test_stopped_attempt_keeps_usage_and_prevents_successor(accounting_harness, 
             calls.append(prompt)
             # A paid operation can finish before a later runtime/inspection failure.
             self.cost.record("haiku", 100, 20)
+            if failure in {"provider_consensus", "provider_budget_exhausted"}:
+                # Consensus must not hide another agent permanently losing eligibility.
+                self.cost.silence("gemini_flash")
             if failure == "runtime_error":
                 raise RuntimeError("failure after recorded usage")
             if failure == "interrupt":
@@ -161,7 +164,11 @@ def test_stopped_attempt_keeps_usage_and_prevents_successor(accounting_harness, 
             log_dir.mkdir(parents=True)
             (log_dir / "session_synthetic.jsonl").write_text("{}\n")
             return SimpleNamespace(
-                termination_reason=TerminationReason.CONSENSUS if failure == "metadata_write" else TerminationReason.AGENT_FAILURES,
+                termination_reason=(
+                    TerminationReason.BUDGET_EXHAUSTED if failure == "provider_budget_exhausted"
+                    else TerminationReason.CONSENSUS if failure in {"metadata_write", "provider_consensus"}
+                    else TerminationReason.AGENT_FAILURES
+                ),
                 completed_rounds=1,
             )
 
@@ -199,8 +206,11 @@ def test_stopped_attempt_keeps_usage_and_prevents_successor(accounting_harness, 
         assert len(study["run_records"]) == 1
         record = json.loads((output / study["run_records"][0]).read_text())
         assert record["usage"] == attempt["usage"]
-    expected_inspection = {"agent_failure": "valid", "invalid_bundle": "invalid", "metadata_write": "valid"}.get(failure, "not_checked")
+    expected_inspection = {"agent_failure": "valid", "invalid_bundle": "invalid", "metadata_write": "valid", "provider_consensus": "valid", "provider_budget_exhausted": "valid"}.get(failure, "not_checked")
     assert attempt["inspection_status"] == expected_inspection
+    if failure in {"provider_consensus", "provider_budget_exhausted"}:
+        assert "provider failed permanently" in study["stop_reason"]
+        assert attempt["usage"]["per_agent"]["gemini_flash"]["silence_reason"] == "provider_error"
 
 
 def test_successful_attempt_is_counted_once_before_next_cost_gate(accounting_harness, tmp_path, monkeypatch):
