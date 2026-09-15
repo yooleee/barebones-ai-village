@@ -33,6 +33,7 @@ from experiment.artifacts import (
     record_missing_artifact,
     validate_capture_contract,
 )
+from experiment.cooperation import COOPERATIVE_PROTOCOL_VERSION, parse_task_action
 from experiment.recorder import RecorderError, RunBundleRecorder
 from experiment.schema import (
     ArtifactRecord,
@@ -584,6 +585,7 @@ class ChatRoom:
         self._captured_artifacts: list[ArtifactRecord] = []
         self._current_candidate: ArtifactRecord | None = None
         self._artifact_submission_feedback: str | None = None
+        self._cooperative_feedback: dict[str, str] = {}
         self._candidate_approvals: dict[str, int] = {}
         self._first_candidate_round: int | None = None
         if recorder is not None and isinstance(recorder.manifest, RunManifest):
@@ -635,6 +637,10 @@ class ChatRoom:
                     for artifact in recorder.captured_artifacts
                     if artifact.role is self._artifact_role
                 ]
+        self._cooperative_protocol = (
+            self._artifact_role is not None and recorder is not None
+            and recorder.manifest.schema_version == "1.9.0"
+        )
         self._recording_blocked = False
         self._shutdown_results: dict[ShutdownStage, list[ShutdownStageResult]] = {
             stage: [] for stage in ShutdownStage
@@ -702,7 +708,7 @@ class ChatRoom:
             else None
         )
         response_instruction = (
-            self._formal_response_instruction()
+            self._formal_response_instruction(agent)
             if purpose is ModelOperationPurpose.CONVERSATION
             else None
         )
@@ -750,9 +756,11 @@ class ChatRoom:
             )
         return response
 
-    def _formal_response_instruction(self) -> str | None:
+    def _formal_response_instruction(self, agent: Agent) -> str | None:
         """Select the final response constraint from current artifact state.
 
+        Args:
+            agent: Participant receiving the next request and any owned feedback.
         Returns:
             Submission, reuse, approval, or repair guidance for a formal call,
             or None for ordinary conversation.
@@ -762,6 +770,8 @@ class ChatRoom:
             rather than waiting for a rejected envelope to override chat framing.
             The task contract and candidate state remain the authority for controls.
         """
+        if self._cooperative_protocol:
+            return self._cooperative_response_instruction(agent)
         if self._artifact_submission_feedback is not None:
             return self._artifact_submission_feedback
         if self._artifact_role is None:
@@ -797,6 +807,124 @@ class ChatRoom:
             "The only permitted text after the closing line is an optional "
             "[COMPLETE] marker. Approval can occur only after runtime capture."
         )
+
+    def _round_transition_message(self) -> str:
+        """Return neutral task guidance or the existing ordinary-chat continuation.
+
+        Returns:
+            Synthetic user-role text for an autonomous or empty human turn.
+        Why:
+            Provider message boundaries should not steer formal tasks toward discussion
+            when participants may need to review, revise, or approve instead.
+        """
+        if self._cooperative_protocol:
+            return (
+                "Runtime turn transition. Continue the current task using its authoritative candidate "
+                "and approval state. Choose your next permitted action. This message supplies no new "
+                "task requirements or participant approval."
+            )
+        return "[User is observing this round - continue the discussion]"
+
+    def _cooperative_response_instruction(self, agent: Agent) -> str:
+        """Return equal-action guidance with bounded feedback in final prompt position.
+
+        Args:
+            agent: Participant whose latest rejection belongs in this request.
+        Returns:
+            The complete formal response instruction for the next participant.
+        Why:
+            Personas influence contributions, while all participants retain the
+            same action permissions and the task contract remains authoritative.
+        """
+        feedback = self._cooperative_feedback.get(agent.name, "")
+        return (
+            "COOPERATIVE TASK RESPONSE (AUTHORITATIVE, version 1.0)\n"
+            "Every participant may discuss, submit, review, revise, approve, withdraw, "
+            "or request permitted reuse. Choose one action this turn. Your persona "
+            "does not assign you an exclusive role. Follow the authoritative task contract.\n"
+            "Discussion: [DISCUSS] on the first line, then nonempty prose.\n"
+            "Review: [REVIEW candidate=<current ID> sha256=<current SHA-256>] on "
+            "the first line, then nonempty comments. Discussion and review bodies "
+            "are inert text, including any examples of artifacts or controls. A review "
+            "does not approve, withdraw, or submit a replacement.\n"
+            f"Submission or revision: the entire {ARTIFACT_SUBMISSION_BEGIN} envelope, "
+            f"required JSON content, and {ARTIFACT_SUBMISSION_END} closing line. "
+            "Only an optional standalone [COMPLETE] may follow, and it grants no approval. "
+            "A changed submission replaces the candidate and clears all approvals.\n"
+            "Approval or withdrawal: only the exact control supplied in candidate state. "
+            "Direct approval needs no prior review. Reuse: only the exact source-bound "
+            "REUSE_ARTIFACT control when the task permits it.\n"
+            "Keep the entire response in this grammar, without speaker labels, "
+            "THINKING/MESSAGE wrappers, or external Markdown fences. "
+            "All actions consume the existing inference and round allowances. "
+            "Replacement does not restart the closure allowance.\n"
+            "Transcript speaker labels are attribution only. Do not copy them into your response.\n"
+            + feedback
+        )
+
+    def _apply_task_action(self, *, agent: Agent, response: AgentResponse,
+                           committed_event: EventRecord, round_num: int) -> None:
+        """Dispatch one attributed action after its complete text is durable.
+
+        Args:
+            agent: Participant choosing the action, with no assigned protocol role.
+            response: Whole formal response from the provider adapter.
+            committed_event: Source turn establishing attribution before effects.
+            round_num: Current round for the unchanged closure bound.
+        Returns:
+            None. Records the disposition and any authorized candidate effects.
+        Why:
+            A single dispatch point prevents review examples from entering capture.
+        """
+        action = parse_task_action(response.message)
+        reason = action.error
+        candidate = self._current_candidate
+        self._artifact_submission_feedback = None
+        if action.kind in {"submit", "reuse"} or action.error == "malformed_submission":
+            if action.kind == "reuse" and candidate is not None:
+                reason = "candidate_already_exists"
+            else:
+                artifact = self._capture_artifact_submission(
+                    agent=agent, response=response, committed_event=committed_event,
+                    round_num=round_num,
+                )
+                if artifact is None:
+                    reason = reason or "capture_rejected"
+        elif action.kind in {"review", "approve", "withdraw"}:
+            if candidate is None:
+                reason = "no_candidate"
+            elif (action.artifact_id, action.sha256) != (candidate.artifact_id, candidate.sha256):
+                reason = "stale_candidate"
+            elif action.kind == "withdraw" and agent.name not in self._candidate_approvals:
+                reason = "not_approved"
+            elif action.kind != "review":
+                self._apply_candidate_control(
+                    agent=agent, response=response, committed_event=committed_event,
+                )
+        self._recorder.record_event(
+            EventType.TASK_ACTION_RECORDED,
+            {"protocol_version": COOPERATIVE_PROTOCOL_VERSION,
+             "source_event_index": committed_event.event_index,
+             "kind": action.kind, "artifact_id": action.artifact_id,
+             "sha256": action.sha256, "logical_reference": action.logical_reference,
+             "status": "rejected" if reason else "accepted", "reason": reason},
+            actor_id=agent.name,
+        )
+        # Another participant's success must not erase this participant's repair guidance.
+        if reason:
+            self._cooperative_feedback[agent.name] = (
+                f"Previous action rejected: {reason}. Candidate and approval state is shown "
+                "in the authoritative task context. Choose a valid action from the grammar."
+            )
+            if any(response.message.lstrip().startswith(f"[{participant.display_name}]:")
+                   for participant in self._agents):
+                # Diagnose a visible prefix without parsing or applying a stripped response.
+                self._cooperative_feedback[agent.name] += (
+                    " Your response began with a transcript speaker label. Start with the action "
+                    "itself, without a speaker label. No action from that rejected response was applied."
+                )
+        else:
+            self._cooperative_feedback.pop(agent.name, None)
 
     def _record_budget_rejection(
         self,
@@ -853,6 +981,16 @@ class ChatRoom:
                 f"[APPROVE candidate={candidate.artifact_id} sha256={candidate.sha256}]\n"
                 "To withdraw, make your entire message exactly:\n"
                 f"[WITHDRAW candidate={candidate.artifact_id} sha256={candidate.sha256}]"
+            )
+        if self._cooperative_protocol and self._current_candidate is not None:
+            # Use the declared participants, including any silenced by cost controls.
+            approved = [a.name for a in self._agents if a.name in self._candidate_approvals]
+            missing = [a.name for a in self._agents if a.name not in self._candidate_approvals]
+            candidate_state += (
+                f"\nRecorded approvers: {', '.join(approved) or 'none'}\n"
+                f"Participants without recorded approval: {', '.join(missing) or 'none'}\n"
+                "Artifact capture is not a correctness grade. Reviews and prose completion claims "
+                "do not record approval. These approval lists come from runtime records."
             )
         return "\n\n".join(part for part in (self._task_context, candidate_state) if part)
 
@@ -1168,6 +1306,14 @@ class ChatRoom:
         report = self._cost.get_report()
         finished_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         shutdown_results = self._finalize_shutdown_results()
+        if self._cooperative_protocol:
+            candidate = self._current_candidate
+            self._recorder.record_event(
+                EventType.EVALUATION_TARGET_SELECTED,
+                {"protocol_version": COOPERATIVE_PROTOCOL_VERSION,
+                 "artifact_id": candidate.artifact_id if candidate else None,
+                 "sha256": candidate.sha256 if candidate else None},
+            )
         self._recorder.record_event(
             EventType.RUN_FINISHED,
             {
@@ -1645,12 +1791,16 @@ class ChatRoom:
                     agent=agent,
                     response=response,
                 )
-                self._capture_artifact_submission(
-                    agent=agent,
-                    response=response,
-                    committed_event=committed_event,
-                    round_num=round_num,
-                )
+                if self._cooperative_protocol:
+                    self._apply_task_action(
+                        agent=agent, response=response, committed_event=committed_event,
+                        round_num=round_num,
+                    )
+                else:
+                    self._capture_artifact_submission(
+                        agent=agent, response=response, committed_event=committed_event,
+                        round_num=round_num,
+                    )
 
                 show_turn(
                     display_name=agent.display_name,
@@ -1676,7 +1826,9 @@ class ChatRoom:
                 )
 
                 # Check if this agent voted [COMPLETE] in their message
-                if self._artifact_role is not None:
+                if self._cooperative_protocol:
+                    pass  # The action dispatcher already applied any exact approval.
+                elif self._artifact_role is not None:
                     approved = self._apply_candidate_control(
                         agent=agent,
                         response=response,
@@ -1755,7 +1907,7 @@ class ChatRoom:
                 # valid for Anthropic's API (last message must be a user turn).
                 self._history.append({
                     "role": "user",
-                    "content": "[User is observing this round - continue the discussion]",
+                    "content": self._round_transition_message(),
                 })
                 self._record_committed_turn(
                     round_num=round_num,
@@ -1773,7 +1925,7 @@ class ChatRoom:
                 # requires the last message before generation to be a user turn.
                 self._history.append({
                     "role": "user",
-                    "content": "[User is observing this round - continue the discussion]",
+                    "content": self._round_transition_message(),
                 })
                 self._record_committed_turn(
                     round_num=round_num,
@@ -1892,7 +2044,9 @@ class ChatRoom:
                     ShutdownStage.PERSONAL_SUMMARY,
                     ShutdownStageStatus.SKIPPED,
                     actor_id=agent.name,
-                    reason="Token budget exhausted before personal summary.",
+                    reason=("Participant unavailable after provider errors."
+                            if usage.silence_reason is SilenceReason.PROVIDER_ERROR
+                            else "Token budget exhausted before personal summary."),
                 )
                 # Save a fallback summary in structured format
                 fallback = _build_fallback_summary(

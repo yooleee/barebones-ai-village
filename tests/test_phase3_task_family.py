@@ -177,6 +177,7 @@ def _bundle_for_instance(
         execution=replace(
             base.execution,
             budget_plan=definition.default_budget.to_dict(),
+            memory_token_budgets=None,  # Formal fixture uses only its declared budget.
         ),
         lifecycle=replace(
             base.lifecycle,

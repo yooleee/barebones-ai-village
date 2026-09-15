@@ -64,6 +64,7 @@ class EvaluationBundle:
     manifest: RunManifest
     events: tuple[EventRecord, ...]
     artifacts: tuple[ArtifactRecord, ...]
+    evaluation_target_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,9 @@ def load_evaluation_bundle(bundle_path: str | Path) -> EvaluationBundle:
         artifacts = artifact_records_from_events(events)
     except ValueError as exc:
         raise EvaluationError("Evaluation could not rebuild artifact evidence.") from exc
-    return EvaluationBundle(bundle, manifest, events, artifacts)
+    from experiment.cooperation import validate_cooperative_evidence
+    target = validate_cooperative_evidence(manifest, events)
+    return EvaluationBundle(bundle, manifest, events, artifacts, target)
 
 
 def load_persisted_grader_results(
@@ -225,6 +228,22 @@ def _validate_evaluation_join(
         )
 
 
+def evaluation_candidates(bundle: EvaluationBundle) -> tuple[ArtifactRecord, ...]:
+    """Select the verified final candidate while retaining all historical captures.
+
+    Args:
+        bundle: Inspected evidence including its versioned target identity.
+    Returns:
+        The final candidate for cooperative evidence, or all historical captures.
+    Why:
+        Earlier drafts remain auditable without becoming additional deliverables.
+        Approval is deliberately not a prerequisite for grading a candidate.
+    """
+    if bundle.manifest.schema_version == "1.9.0" and bundle.manifest.task.primary_artifact_role is not None:
+        return tuple(a for a in bundle.artifacts if a.artifact_id == bundle.evaluation_target_id)
+    return bundle.artifacts
+
+
 def _target_artifacts(
     bundle: EvaluationBundle,
     oracle: TaskOracle,
@@ -232,7 +251,7 @@ def _target_artifacts(
     """Return captured artifacts whose roles are required by the oracle."""
     expected = set(oracle.expected_artifact_roles)
     return tuple(
-        artifact for artifact in bundle.artifacts if artifact.role.value in expected
+        artifact for artifact in evaluation_candidates(bundle) if artifact.role.value in expected
     )
 
 
@@ -748,7 +767,39 @@ def _requirements_verification_grader(
     )
 
 
+def _workshop_schedule_grader(
+    bundle: EvaluationBundle,
+    definition: TaskDefinition,
+    oracle: TaskOracle,
+    grader_version: str,
+) -> GraderResult:
+    """Grade the final workshop target against fixed schedule constraints.
+
+    Args:
+        bundle: Validated recorded session and captured artifacts.
+        definition: Task definition declaring the schedule criteria.
+        oracle: Joined evaluator-only artifact-role contract.
+        grader_version: Registered version recorded with the result.
+    Returns:
+        A deterministic result for the selected final artifact.
+    Why:
+        Schedule correctness must remain distinct from cooperative-cycle coverage.
+    """
+    from experiment.workshop import CRITERIA, schedule_checks
+
+    if set(definition.critical_criteria) != set(CRITERIA) or definition.noncritical_criteria:
+        raise EvaluationError("Workshop criteria differ from the grader contract.")
+    started = perf_counter()
+    artifacts, artifact, parsed, parse_error, evidence = _family_artifact_evidence(bundle, oracle)
+    criteria = [_criterion(name, passed=passed, evidence=evidence,
+                           issue=f"Workshop constraint failed: {name}")
+                for name, passed in schedule_checks(parsed).items()]
+    return _family_grader_result(bundle, definition, oracle, "workshop-schedule-v1",
+                                grader_version, artifacts, criteria, parse_error, started)
+
+
 _DETERMINISTIC_GRADERS: dict[str, tuple[str, DeterministicGrader]] = {
+    "workshop-schedule-v1": ("1.0", _workshop_schedule_grader),
     "requirements-specification-v1": (
         "1.0",
         _requirements_specification_grader,
@@ -969,7 +1020,7 @@ def _primary_artifacts(
     )
     if role is None:
         return ()
-    return tuple(item for item in bundle.artifacts if item.role.value == role)
+    return tuple(item for item in evaluation_candidates(bundle) if item.role.value == role)
 
 
 def _evaluation_usage(results: tuple[GraderResult, ...]) -> EvaluationUsage:

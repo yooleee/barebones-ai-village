@@ -1,22 +1,42 @@
 # Barebones AI Village
 
-A minimal multi-agent LLM system where three AI agents, backed by different providers,
-collaborate in a shared group chat toward a user-set goal, with memory that persists across
-runs.
+A minimal model-collaboration environment where three models from different providers
+work together in a shared group chat toward a user-set goal, with selectable memory behavior.
 
-The project began as a way to learn multi-agent orchestration from first principles without a
-framework. It is now becoming a controlled experimental platform for comparing memory
-architectures used by multiple models cooperating on long-horizon tasks.
+The project explores model collaboration from first principles using raw APIs. It is becoming
+a controlled experimental platform for studying how memory structures and access to prior
+experience affect task results and collaboration across related or distinct goals.
 
 > **Current direction.** The cooperative group is the primary experimental subject, and memory
-> structure is the primary variable. Single-model runs provide controls and diagnostic evidence.
-> The next stages establish replaceable memory, integrate discussion with attributable task
-> submissions, and compare simple memory baselines on cooperative tasks. Retrieval, consolidation,
+> structure and access are central research variables. Single-model runs provide controls and
+> diagnostic evidence. Tasks and rosters can vary across declared studies or conditions, with
+> controls chosen to support the research question.
+> The next stages use the existing memory interface for user-run collaborative tasks and
+> analysis afterward, then add simple memory baselines incrementally. Retrieval, consolidation,
 > learned controllers, and parametric continual learning are later extensions, not prerequisites
 > for cooperative memory comparisons. See [ROADMAP.md](docs/ROADMAP.md) for the phased plan.
 > Earlier reconciliation, schema, handoff, and Step documents remain historical design records.
 
-**Phase 3 is closed. Phase 4 passed its offline gate, with post-phase closure pending.** The [certification report](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md)
+**Phases 3 and 4 are complete. Phase 5B exploratory work is closing, and Phase 5C task coverage is next.**
+See the [Phase 5C kickoff](docs/phases/phase5/PHASE5C_KICKOFF.md). A controlled memory-policy
+comparison remains deferred, with no claim of a demonstrated memory advantage.
+The user and assistant design ordinary collaborative tasks together. The user runs the village
+through `python main.py`, and saved sessions are analyzed afterward. Models retain different
+personas and equal freedom to contribute. A prescribed action sequence or unanimous agreement
+is not required for a session to provide research observations.
+
+The [Phase 5A acceptance revision](docs/phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md) concludes
+that phase under a changed boundary. Its formal live approval failures remain recorded failures,
+not successful gates. Existing strict artifact controls remain available for tasks that need them.
+The [latest formal run](docs/phases/phase5/PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md) also exposed an
+unenforced per-participant cap in formal budget mode. That infrastructure issue remains separate
+from model behavior and must not be described as a guaranteed limit.
+
+The [Phase 5B scope](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md) starts with the implemented
+no-persistence and structured-memory policies. The [first analysis](docs/phases/phase5/PHASE5B_BOOK_CLUB_ANALYSIS.md) examines the two existing
+book-club sessions before ordinary-run readiness and new task design. No new runtime behavior, policy, or provider run is authorized by these documents.
+
+The [certification report](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md)
 records the experimental gate. Cleanup, accepted reruns, verification, all four commits through
 `6383111`, push and approved external delivery are complete. The user accepted Phase 3 closure.
 [Phase 4 scope](docs/phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md) records the accepted design and
@@ -32,8 +52,9 @@ and links exact retrieval contributions to provider calls. Configuration now sel
 structured memory or no persistence. No persistence preserves conversation history and allowed
 artifacts while skipping persistence-related shutdown work. Matched offline two-model sessions
 verify task, budget, lineage, approval and ownership invariants. The
-[Unit 4E audit](docs/phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) records acceptance evidence and limits. The latest full suite passed 684 offline tests. The [post-phase diagnostic](docs/phases/phase4/PHASE4_LIVE_REPLICATION_REPORT.md) records the failed diagnostic attempts, repaired stop check and user-accepted 15-session retry. Bounded cleanup is verified. Commit planning and Phase 4 closure remain pending. Further implementation requires a separately reviewed unit. Documentation is organized
-through the [documentation index](docs/README.md).
+[Unit 4E audit](docs/phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) records acceptance evidence and limits. The Phase 4 checkpoint suite passed 684 offline tests. The [post-phase diagnostic](docs/phases/phase4/PHASE4_LIVE_REPLICATION_REPORT.md) records the failed diagnostic attempts, repaired stop check and user-accepted 15-session retry. Bounded cleanup and Phase 4 implementation were committed in `b5c7499`. The user confirmed Phase 4 completion on 2026-09-11. Further implementation requires a separately reviewed unit. Documentation is organized
+through the [documentation index](docs/README.md). Coding agents should follow
+[AGENTS.md](AGENTS.md) for shared project instructions.
 
 After the initial five-session stop and accounting repair, a separately approved repeat completed
 all fifteen historical-workload sessions for an estimated $0.51707505. Three isolated Gemini
@@ -46,9 +67,11 @@ tests. The four commit boundaries were approved. The original failed batch remai
 
 ## Inspiration
 
-The "AI Village" concept imagines multiple LLM-backed agents working together in a shared space, each with a distinct personality and memory, toward a common goal. Most implementations reach for orchestration frameworks immediately. This project asks: what does that system look like when you build it with nothing but raw API calls and a shared Python list?
-
-The answer turns out to be surprisingly readable — and the constraints force every design decision to be explicit.
+[AI Digest's AI Village](https://theaidigest.org/village/goal/improve-your-memory) is an
+inspiration for models working together across goals and using prior experience. Its
+human-written memory-task kickoff explicitly asks participants to reflect on earlier goals.
+This project explores related questions with a small raw-API environment and explicit
+experimental evidence. It does not aim to reproduce the source village's scale or tooling.
 
 ---
 
@@ -59,8 +82,43 @@ Three agents participate in a round-robin conversation, each backed by a differe
 | Agent | Model | Personality |
 |---|---|---|
 | **Haiku** | Claude Haiku 4.5 (Anthropic) | Pragmatic, concise, pushes back on vague ideas |
-| **Mini** | GPT-4o-mini (OpenAI) | Creative, enthusiastic, connects ideas across domains |
-| **Flash** | Gemini 2.5 Flash (Google) | Structured, systematic, summarizes and drives toward decisions |
+| **Luna** | GPT-5.6 Luna (OpenAI) | Creative, enthusiastic, connects ideas across domains |
+| **Flash** | Gemini 3.6 Flash (Google) | Structured, systematic, summarizes and drives toward decisions |
+
+On 2026-09-11, all active personal and shared memory files were cleared at the user's
+request after the roster and reasoning changes. The next session starts from a common
+empty-memory baseline. Historical logs and run bundles remain available for analysis.
+Malformed JSON memory now reports its file path and line/column at startup without
+printing the memory contents. See the [reset checkpoint](docs/phases/phase5/PHASE5B_MEMORY_RESET.md).
+
+All three active participants now have native reasoning configured. Haiku uses a
+1,024-token extended-thinking budget within a 4,096-token total completion cap. This
+applies to conversation and memory generation. Its participant identity remains `haiku`.
+The global `thinking_enabled` flag controls prompted `[THINKING]` text, independently of
+native provider reasoning. These written rationales are not faithful hidden reasoning.
+See the [Haiku reasoning checkpoint](docs/phases/phase5/PHASE5B_HAIKU_REASONING.md).
+
+Luna uses native low reasoning with a configurable 4,096-token combined reasoning/output
+cap. This is a provisional allowance for Luna, not a matched cap across model families.
+Its participant ID is `luna`, so it starts with fresh personal memory while retaining
+access to existing shared memory. Mini's personal file remains untouched. Model-specific
+prices are recorded in `pricing.model_rates`. Conversation and protected memory budgets
+are unchanged. Live account access and compatibility are not yet verified. See the
+[Luna migration scope](docs/phases/phase5/PHASE5B_LUNA_REPLACEMENT_SCOPE.md).
+
+Flash uses `gemini-3.6-flash` with low native thinking and a provisional 4,096-token
+completion cap. Its new `gemini_36_flash` identity starts with fresh personal memory,
+while the old `gemini_flash.json` remains untouched. The `text-v1` request profile
+addresses Flash without the historical formal-action instruction. Promotional prices
+are $0.75 input and $3.75 output per million tokens through December 31, 2026.
+Recheck pricing before 2027 runs. See the
+[Flash migration checkpoint](docs/phases/phase5/PHASE5B_FLASH36_REPLACEMENT.md).
+
+Ordinary sessions receive the task request and prior-work context without instructions to
+produce JSON artifacts or use submission envelopes. Explicit artifact tasks retain their
+capture and approval protocol. Model messages remain unmodified in the console and raw
+recording, so a model can still choose JSON itself. See the
+[ordinary-context correction](docs/phases/phase5/PHASE5B_ORDINARY_CONTEXT_CORRECTION.md).
 
 Each session:
 
@@ -154,6 +212,21 @@ python main.py
 You'll be prompted for a goal. In interactive mode, type a message each round to join the conversation, or press Enter to pass. Type `goal: <new goal>` to redirect the agents mid-session. Set `user_input_enabled: false` in `config.yaml` for fully autonomous sessions.
 
 ---
+
+## Protected memory budgets
+
+Ordinary runs now keep the 20,000-token conversation allowance per participant separate
+from memory maintenance. In `config.yaml`, `cost_controls.memory_token_budgets` allocates
+8,000 tokens per participant for `personal_summary`, 4,000 per participant for
+`decision_extraction`, and 4,000 across the session for `consensus_merge`. Edit these
+values between runs as task needs become clearer. They count reported input plus output
+tokens, not just the generated summary. One call may cross a soft pre-call limit.
+
+Conversation exhaustion does not prevent independently funded maintenance. Each stage
+still requires its policy inputs and successful prior work. No-persistence skips memory
+maintenance. Omit the mapping to retain the legacy combined participant cap. Formal plans
+use their own declared purpose budgets instead. Run manifests record the effective
+ordinary allocations, and operation events record usage. No automatic resizing occurs.
 
 ## Configuration
 
@@ -278,6 +351,12 @@ task semantic and states that memory claims cannot override the current contract
 semantics also require the exact declared prior text before provider adapters are constructed.
 Shutdown calls omit the task block and conversation completion controls.
 
+Ordinary-session completion requires votes from all active participants in the same round.
+A terminal `[COMPLETE]` is accepted on its own line or after a finished, nonconditional
+prose sentence. Quoted, fenced, conditional, and nonterminal mentions are rejected by
+bounded syntax checks, not semantic interpretation. A standalone final line remains the
+recommended form. Formal artifact approvals retain their separate exact controls.
+
 ### Phase 3 task fixture catalogs
 
 `experiment.load_fixture_split` reads one development, calibration, or held-out catalog without
@@ -313,8 +392,8 @@ user may send a message, press Enter to observe, or enter `goal: <new goal>` to 
 With `user_input_enabled: false`, the same visible conversation runs autonomously.
 
 The existing village demonstrates multi-model interaction. The successful formal Phase 3 pilot
-used one agent to validate the task protocol. Live integration of cooperative discussion with
-formal submissions and grading remains to be validated in Phase 5A. The current small tasks test
+used one agent to validate the task protocol. Phase 5A formal runs produced graded artifacts but did not reliably complete approval.
+That failed protocol gate is no longer a prerequisite for ordinary memory research. The current small tasks test
 specific infrastructure guarantees. Later tasks must make information transfer, delayed recall,
 decision preservation, and unresolved disagreements consequential across stages or sessions.
 
@@ -461,9 +540,13 @@ bounded failure when possible and permanently stops the recorder, so no later pr
 Planned schema 1.6 runs copy the exact structured task-instance inputs into the durable task
 contract and render them as canonical authoritative JSON for every task-facing agent. The context
 hash therefore changes when an input value changes. Artifact instructions require the submission
-envelope to be the whole message, apart from an optional trailing `[COMPLETE]` marker. If a model
-attempts an envelope that the strict parser rejects, the next model call receives explicit
-authoritative feedback that no candidate was captured and repeats the exact framing rule.
+envelope to be the whole message, apart from an optional trailing `[COMPLETE]` marker.
+Schema 1.9 formal runs also accept `[DISCUSS]` plus prose and candidate-bound `[REVIEW
+candidate=... sha256=...]` plus prose. Every participant may choose every action. Discussion
+and review bodies remain inert, even when they quote artifact envelopes or approval controls.
+Malformed actions receive explicit feedback without replacing the current candidate.
+Formal adapters preserve the complete response instead of recovering MESSAGE wrappers.
+See the [Phase 5A protocol](docs/phases/phase5/PHASE5A_COOPERATIVE_PROTOCOL_SCOPE.md).
 
 Artifact tasks use candidate-bound completion. The first valid primary artifact hash becomes the
 current candidate. Agents may approve or withdraw only through an exact control-only message that
@@ -471,7 +554,10 @@ names both its artifact UUID and SHA-256. Approvals persist across rounds for un
 a replacement hash invalidates every approval attached to the prior candidate. Legacy `[COMPLETE]`
 votes remain available for interactive and non-artifact sessions, but they cannot end an artifact
 task. Candidate repair rounds have a fixed cap and exhaustion remains a runtime reason, not an
-evaluated outcome.
+evaluated outcome. Schema 1.9 records an explicit final evaluation target, including absence.
+Evaluation grades that candidate whether approved or unapproved while preserving earlier captures.
+Same-content resubmission retains the existing candidate and its approvals. A review neither submits
+a replacement nor grants or withdraws approval. Reviews are optional before direct approval.
 
 Resolved Phase 3 run plans activate purpose-aware budgets. Inference, shutdown, and evaluation
 provider usage have independent call, token, and cost buckets. Tool calls, result bytes, and their
@@ -501,7 +587,7 @@ not a general secret scanner and cannot prove that arbitrary prompt or model tex
 credential or private data. Keep credentials in the gitignored `.env` file and never place them in
 task prompts, tool arguments, memory, or evaluator notes.
 
-Both runtime policies now record schema `1.8.0` with memory-evidence `1.1`.
+Both runtime policies now record schema `1.9.0` with memory-evidence `1.1`.
 The default policy remains `phase2a-structured`, version `1.0`. To select no persistence, set
 `experiment.memory_policy_name` to `no-persistence`, keeping `memory_policy_version` at `1.0`. The reader continues to accept immutable Phase 2
 `1.0.0` bundles, Unit 2 `1.1.0` bundles, artifact-era `1.2.0` bundles, budget-era `1.3.0` bundles,

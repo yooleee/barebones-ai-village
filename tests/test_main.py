@@ -314,19 +314,21 @@ def test_manifest_builder_captures_current_configuration_with_fresh_ids():
     assert first.identity.trial_id != second.identity.trial_id
     assert [agent.agent_id for agent in first.execution.agents] == [
         "haiku",
-        "gpt4o_mini",
-        "gemini_flash",
+        "luna",
+        "gemini_36_flash",
     ]
     assert first.memory.requested_sources == [
         "data/memory/haiku.json",
-        "data/memory/gpt4o_mini.json",
-        "data/memory/gemini_flash.json",
+        "data/memory/luna.json",
+        "data/memory/gemini_36_flash.json",
         "data/memory/shared.json",
     ]
     assert len(first.lifecycle.requested_shutdown_stages) == 5
     assert first.code_state == code_state
     assert first.execution.generation_settings["haiku"] == {
-        "max_output_tokens": 1024,
+        "max_output_tokens": 4096,
+        "anthropic_thinking_budget": 1024,
+        "anthropic_thinking_type": "enabled",
         "temperature": "provider_default",
         "thinking_enabled": config.cost_controls.thinking_enabled,
         "user_input_enabled": config.cost_controls.user_input_enabled,
@@ -346,8 +348,8 @@ def test_manifest_builder_records_explicit_memory_sources(tmp_path):
 
     assert manifest.memory.requested_sources == [
         str(memory_root / "haiku.json"),
-        str(memory_root / "gpt4o_mini.json"),
-        str(memory_root / "gemini_flash.json"),
+        str(memory_root / "luna.json"),
+        str(memory_root / "gemini_36_flash.json"),
         str(memory_root / "shared.json"),
     ]
 
@@ -468,7 +470,8 @@ def test_manifest_builder_rejects_a_plan_for_different_runtime_controls():
     config = load_config("config.yaml")
     plan = _phase3_run_plan(config, "Produce a specification.")
     config.agents["haiku"] = replace(
-        config.agents["haiku"], model="different-model"
+        config.agents["haiku"], model="different-model",
+        anthropic_thinking_budget=None, anthropic_max_output_tokens=1024
     )
 
     with pytest.raises(ProtocolValidationError, match="model_ids"):
@@ -640,3 +643,32 @@ def test_controlled_memory_startup_rejection_is_inspectable(tmp_path, legacy):
     assert report.termination_reason == "runtime_error"
     if legacy:
         assert (root / "haiku.json").read_text() == '{"summary": "old"}'
+
+
+def test_malformed_memory_startup_reports_location_without_contents(tmp_path):
+    # The console-facing exception must identify the bad file, never quote its contents.
+    config = load_config('config.yaml')
+    config.experiment.run_root = str(tmp_path / 'runs')
+    root = tmp_path / 'memory'
+    root.mkdir()
+    source = root / 'haiku.json'
+    source.write_text('{\n "summary": "PRIVATE_SENTINEL\n}')
+    before = source.read_bytes()
+    builder = MagicMock()
+    with pytest.raises(main_module.SessionStartupError) as caught:
+        main_module.run_session(config, 'Test', memory_root=root, agent_builder=builder)
+    message = str(caught.value)
+    assert str(source) in message
+    assert 'line 2' in message and 'column 30' in message
+    assert 'PRIVATE_SENTINEL' not in message
+    builder.assert_not_called()
+    assert source.read_bytes() == before
+    events = next((tmp_path / 'runs').glob('*/events.jsonl')).read_text()
+    assert 'PRIVATE_SENTINEL' not in events
+    assert 'line 2' in events
+
+
+def test_unclassified_memory_errors_do_not_expose_exception_text():
+    # Unexpected exception text can contain stored content and must stay private.
+    message = main_module._memory_startup_message(ValueError('PRIVATE_SENTINEL'))
+    assert message == 'Memory startup validation or loading failed.'

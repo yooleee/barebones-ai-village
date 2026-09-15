@@ -173,11 +173,24 @@ def _require_protected_unchanged(
         raise PilotExecutionError(f"Protected state changed during pilot: {rendered}.")
 
 
-def planned_cost_ceiling(plan: SequencePlan) -> float:
-    """Sum every finite provider-cost ceiling declared by the sequence plan."""
+def planned_cost_ceiling(plan: SequencePlan, *, max_steps: int | None = None) -> float:
+    """Sum executable condition-cost limits for the authorized sequence prefix.
+
+    Args:
+        plan: Resolved sequence with the condition budget used by each session.
+        max_steps: Optional number of steps to include, otherwise the full sequence.
+    Returns:
+        Sum of declared cost gates in USD, not an invoice guarantee.
+    Why:
+        Group conditions can explicitly override single-agent fixture defaults.
+        Counting unscheduled steps would misrepresent a bounded prefix run.
+    """
+    count = len(plan.steps) if max_steps is None else max_steps
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= len(plan.steps):
+        raise PilotExecutionError("Costed step count must be within the planned sequence.")
     total = 0.0
-    for step in plan.steps:
-        budget = step.task_definition.default_budget
+    for _ in plan.steps[:count]:
+        budget = plan.condition.budget
         for purpose in ("inference", "shutdown", "evaluation", "tool"):
             calls = getattr(budget, f"{purpose}_max_calls")
             cost = getattr(budget, f"{purpose}_max_cost_usd")
@@ -426,7 +439,7 @@ def run_pilot_sequence(
     ):
         raise PilotExecutionError("max_total_cost_usd must be finite and nonnegative.")
     _validate_run_ids(run_ids, len(plan.steps))
-    planned_ceiling = planned_cost_ceiling(plan)
+    planned_ceiling = planned_cost_ceiling(plan, max_steps=max_steps)
     if planned_ceiling > float(max_total_cost_usd):
         raise PilotExecutionError(
             "The approved total cost ceiling is below the plan's declared maximum."

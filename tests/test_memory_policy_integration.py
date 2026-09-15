@@ -13,7 +13,7 @@ from experiment.inspection import inspect_run_bundle
 
 def runtime_config(tmp_path, policy):
     """Keep two different configured models and make local scripted sessions immediate."""
-    config = load_config("config.yaml")
+    config = load_config("tests/fixtures/pre_luna_config.yaml")
     config.agents.pop("gemini_flash")
     config.experiment.memory_policy_name = policy
     config.experiment.run_root = str(tmp_path / "runs")

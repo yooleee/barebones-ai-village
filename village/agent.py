@@ -182,12 +182,14 @@ def _parse_model_text(
     raw_text: str,
     *,
     thinking_expected: bool,
+    formal_task: bool = False,
 ) -> ParsedModelText:
     """Parse response sections while preserving evidence of imperfect formatting.
 
     Args:
         raw_text: Full text returned by a model provider.
         thinking_expected: Whether the system prompt requested both protocol sections.
+        formal_task: Preserve the whole response for strict cooperative action parsing.
 
     Returns:
         Normalized thinking and message text, a format classification, and the
@@ -199,6 +201,9 @@ def _parse_model_text(
         that are unambiguous. Ambiguous text remains intact as the message.
     """
     stripped = raw_text.strip()
+    if formal_task:
+        # Never let legacy section recovery discard a formal action's prefix.
+        return ParsedModelText(None, stripped, ResponseFormat.PLAIN)
     markers = list(_OPENING_MARKER_RE.finditer(stripped))
     thinking_markers = [m for m in markers if m.group(1).upper() == "THINKING"]
     message_markers = [m for m in markers if m.group(1).upper() == "MESSAGE"]
@@ -313,23 +318,32 @@ def _parse_complete_vote(message: str) -> bool:
                  into shared history, not the raw response with [THINKING] etc.).
 
     Returns:
-        True if the final nonempty line contains only the [COMPLETE] tag,
-        optionally wrapped in Markdown bold markers. False otherwise.
+        True for an unquoted terminal tag on its own line or after a finished,
+        nonconditional prose sentence. Matching ignores case and permits bold tags.
 
     Why:
-        A tag mentioned in quoted speech, status narration, or a condition is not
-        necessarily the generating agent's vote. Requiring one standalone final
-        line creates a deterministic protocol boundary without semantic guessing.
-        The tag is case-insensitive and may be bold because both variants occur in
-        provider responses.
+        Ordinary discussions should not continue merely because a final vote shares
+        a line with prose. This bounded syntax check does not infer agreement from
+        natural language. Quoted, conditional, and nonterminal mentions remain nonvotes.
     """
-    return bool(
-        re.search(
-            r"(?:^|\n)[ \t]*(?:\*\*)?\[COMPLETE\](?:\*\*)?[ \t]*\Z",
-            message,
-            re.IGNORECASE,
-        )
-    )
+    text = message.rstrip()
+    match = re.search(r"(?:\*\*)?\[COMPLETE\](?:\*\*)?\Z", text, re.IGNORECASE)
+    if match is None:
+        return False
+    prefix = text[:match.start()]
+    line = prefix.rsplit("\n", 1)[-1]
+    # An unfinished Markdown fence or blockquote is quoted content, not a vote.
+    if len(re.findall(r"(?m)^\s*(?:```|~~~)", prefix)) % 2 or line.lstrip().startswith(">"):
+        return False
+    if not line.strip():
+        return True
+    if not re.search(r"[.!]\s+$", line):
+        return False
+    # Conservatively reject conditional closing sentences without interpreting intent.
+    sentence = re.split(r"[.!?]\s+", line.rstrip()[:-1])[-1]
+    if re.search(r"\b(?:if|unless|until|would|could)\b", sentence, re.IGNORECASE):
+        return False
+    return not any(mark in line for mark in ('"', "“", "”", "`"))
 
 
 def _parse_candidate_control(message: str) -> CandidateControl | None:
@@ -567,7 +581,8 @@ def _build_system_prompt(
         completion_instruction = (
             "\n\nCOMPLETION: If you believe the group has fully achieved the session goal — "
             "all key decisions made, nothing substantive left to resolve — "
-            "write [COMPLETE] on its own final line. Do not use that tag anywhere "
+            "write [COMPLETE] at the end of your message, preferably on its own final line. "
+            "It may also follow a finished, unconditional sentence. Do not use that tag anywhere "
             "else in your message. "
             "All agents must include [COMPLETE] in the same round for the session to end early."
         )
@@ -1065,6 +1080,13 @@ class Agent(ABC):
             memory_contribution=contribution,
         )
 
+    def _measured_history(
+        self, history: list[dict], *, task_context: str | None = None,
+        include_completion: bool = True,
+    ) -> list[dict]:
+        """Return history used for byte accounting, preserving legacy measurement."""
+        return history
+
     def measure_context_bytes(
         self,
         history: list[dict],
@@ -1109,7 +1131,9 @@ class Agent(ABC):
         )
         history_bytes = len(
             json.dumps(
-                history,
+                self._measured_history(
+                    history, task_context=task_context, include_completion=include_completion,
+                ),
                 ensure_ascii=False,
                 sort_keys=True,
                 separators=(",", ":"),
@@ -1178,6 +1202,28 @@ class ClaudeAgent(Agent):
         # anthropic.Anthropic() reads ANTHROPIC_API_KEY from the environment automatically
         self._client = anthropic.Anthropic()
 
+    def _measured_history(
+        self, history: list[dict], *, task_context: str | None = None,
+        include_completion: bool = True,
+    ) -> list[dict]:
+        """Return the native-thinking request history for measurement and sending.
+
+        Args:
+            history: Shared transcript, which may end in another participant's message.
+            task_context: Optional formal task context, unused for this API requirement.
+            include_completion: Completion mode, unused for this API requirement.
+        Returns:
+            Original history or a copy ending with a participant-addressing user turn.
+        Why:
+            Anthropic extended thinking rejects assistant prefill. The shared transcript
+            must remain intact while the provider request ends with a user message.
+        """
+        if self.config.anthropic_thinking_budget is None or (history and history[-1]["role"] == "user"):
+            return history
+        return [*history, {"role": "user", "content": (
+            f"Respond as {self.display_name} (participant {self.name}) under the current system instructions."
+        )}]
+
     def generate(
         self,
         history: list[dict],
@@ -1214,7 +1260,7 @@ class ClaudeAgent(Agent):
             AgentResponse parsed from the Anthropic API response.
 
         Why:
-            max_tokens=1024 is a hard ceiling per call — without it, Anthropic's
+            The configured max_tokens is a hard ceiling per call — without it, Anthropic's
             API will reject the request. 1024 is generous for a ≤150-word message
             plus a thinking block, while staying well inside the token budget.
         """
@@ -1236,13 +1282,19 @@ class ClaudeAgent(Agent):
         )
         memory_references = contribution.references
 
+        history = self._measured_history(history)
+
         # Only pass tools when feature is enabled — invisible otherwise
         api_kwargs: dict = {
             "model": self.model,
-            "max_tokens": 1024,
+            "max_tokens": self.config.anthropic_max_output_tokens,
             "system": system_prompt,
             "messages": history,
         }
+        if self.config.anthropic_thinking_budget is not None:
+            api_kwargs["thinking"] = {
+                "type": "enabled", "budget_tokens": self.config.anthropic_thinking_budget,
+            }
         if self.web_search_enabled:
             api_kwargs["tools"] = ANTHROPIC_TOOLS
 
@@ -1353,7 +1405,8 @@ class ClaudeAgent(Agent):
                     followup_operation_id,
                     lambda: self._client.messages.create(
                         model=self.model,
-                        max_tokens=1024,
+                        max_tokens=self.config.anthropic_max_output_tokens,
+                        **({"thinking": api_kwargs["thinking"]} if "thinking" in api_kwargs else {}),
                         system=system_prompt,
                         messages=followup_messages,
                         tools=ANTHROPIC_TOOLS,
@@ -1373,6 +1426,7 @@ class ClaudeAgent(Agent):
         parsed = _parse_model_text(
             raw_text,
             thinking_expected=self.thinking_enabled,
+            formal_task=is_conversation and task_context is not None and not include_completion,
         )
         final_input_tokens = response.usage.input_tokens
         final_output_tokens = response.usage.output_tokens
@@ -1400,7 +1454,7 @@ class ClaudeAgent(Agent):
 
 class OpenAIAgent(Agent):
     """
-    Agent adapter for OpenAI's GPT models (gpt-4o-mini).
+    Agent adapter for legacy OpenAI requests and explicit Luna reasoning requests.
 
     Why:
         OpenAI's Chat Completions API embeds the system prompt as the first
@@ -1424,6 +1478,8 @@ class OpenAIAgent(Agent):
         context_budget_gate: ContextBudgetGate | None = None,
         memory_root: str | Path | None = None,
     ) -> None:
+        if config.model == "gpt-5.6-luna" and web_search_enabled and config.openai_reasoning_effort != "none":
+            raise ValueError("Luna reasoning on Chat Completions requires web_search_enabled=false.")
         super().__init__(
             config,
             thinking_enabled,
@@ -1441,6 +1497,35 @@ class OpenAIAgent(Agent):
         )
         # openai.OpenAI() reads OPENAI_API_KEY from the environment automatically
         self._client = openai.OpenAI()
+
+    def _measured_history(
+        self, history: list[dict], *, task_context: str | None = None,
+        include_completion: bool = True,
+    ) -> list[dict]:
+        """Prepare the same OpenAI history for measurement, recording, and sending.
+
+        Args:
+            history: Shared transcript with participant attribution.
+            task_context: Authoritative task context, present for task conversations.
+            include_completion: False for cooperative action turns.
+        Returns:
+            History with a final addressed user turn for cooperative requests only.
+        Why:
+            Another participant's assistant message should not frame the next response
+            as a transcript continuation. Attribution stays intact in shared history.
+        """
+        if task_context is None or include_completion:
+            return history
+        return [*history, {
+            "role": "user",
+            "content": (
+                f"Respond now as {self.display_name} (participant {self.name}). "
+                "Use the authoritative task, candidate, and approval state in the "
+                "system instructions to choose your next permitted action. "
+                "Transcript speaker labels identify contributors and are not part "
+                "of your response."
+            ),
+        }]
 
     def generate(
         self,
@@ -1502,6 +1587,10 @@ class OpenAIAgent(Agent):
         )
         memory_references = contribution.references
 
+        history = self._measured_history(
+            history, task_context=task_context if is_conversation else None,
+            include_completion=include_completion,
+        )
         # Prepend system message; don't mutate the original history list
         messages = [{"role": "system", "content": system_prompt}] + history
 
@@ -1510,6 +1599,10 @@ class OpenAIAgent(Agent):
             "messages": messages,
             "max_tokens": 1024,
         }
+        if self.model == "gpt-5.6-luna":
+            api_kwargs.pop("max_tokens")
+            api_kwargs["max_completion_tokens"] = self.config.openai_max_completion_tokens
+            api_kwargs["reasoning_effort"] = self.config.openai_reasoning_effort
         if self.web_search_enabled:
             api_kwargs["tools"] = OPENAI_TOOLS
 
@@ -1607,7 +1700,8 @@ class OpenAIAgent(Agent):
                 lambda: self._client.chat.completions.create(
                     model=self.model,
                     messages=followup_messages,
-                    max_tokens=1024,
+                    **{key: value for key, value in api_kwargs.items()
+                       if key not in ("model", "messages", "tools")},
                     tools=OPENAI_TOOLS,
                 ),
             )
@@ -1623,7 +1717,12 @@ class OpenAIAgent(Agent):
         parsed = _parse_model_text(
             raw_text,
             thinking_expected=self.thinking_enabled,
+            formal_task=is_conversation and task_context is not None and not include_completion,
         )
+        finish_metadata = {"finish_reason": str(choice.finish_reason)}
+        if self.model == "gpt-5.6-luna":
+            details = getattr(response.usage, "completion_tokens_details", None)
+            finish_metadata["reasoning_tokens"] = getattr(details, "reasoning_tokens", None)
         self._finish_model_operation(
             operation_id,
             input_tokens=response.usage.prompt_tokens,
@@ -1631,7 +1730,7 @@ class OpenAIAgent(Agent):
             raw_text=raw_text,
             normalized_output=parsed.message,
             response_format=parsed.response_format.value,
-            finish_metadata={"finish_reason": str(choice.finish_reason)},
+            finish_metadata=finish_metadata,
         )
         return AgentResponse(
             thinking=parsed.thinking,
@@ -1740,7 +1839,7 @@ def _gemini_usage_counts(usage_metadata) -> tuple[int, int]:
 
 class GeminiAgent(Agent):
     """
-    Agent adapter for Google's Gemini models (gemini-2.5-flash).
+    Agent adapter for Google's Gemini models.
 
     Why:
         The google-genai SDK has a different API shape: you configure
@@ -1780,9 +1879,65 @@ class GeminiAgent(Agent):
             context_budget_gate,
             memory_root,
         )
+        if config.gemini_request_profile != "legacy" and web_search_enabled:
+            raise ValueError("Gemini comparison profiles require tools disabled.")
         # google-genai SDK uses a Client object (unlike the old genai.configure() global).
         # The Client reads GOOGLE_API_KEY from the environment automatically.
         self._client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+
+    def _request_history(self, history: list[dict]) -> list[dict]:
+        """Prepare Gemini text turns without mutating shared conversation history.
+
+        Args:
+            history: Attributed application-level transcript.
+        Returns:
+            Collapsed provider history, with a final user request for the opt-in profile.
+        Why:
+            New Gemini models require an explicit user turn instead of model prefill.
+        """
+        if self.config.gemini_request_profile == "legacy":
+            return _collapse_consecutive_roles(history)
+        instruction = (
+            f"NEXT RESPONSE ({self.config.gemini_request_profile}): Respond as {self.display_name} "
+            f"(participant {self.name}) under the current system instructions. "
+        )
+        if self.config.gemini_request_profile == "cooperative-text-v1":
+            instruction += "For cooperative task turns, choose exactly one permitted action. "
+        instruction += (
+            "Transcript speaker labels identify contributors. Do not copy those "
+            "labels into your response."
+        )
+        next_turn = {"role": "user", "content": instruction}
+        return _collapse_consecutive_roles([*history, next_turn])
+
+    def _measured_history(
+        self, history: list[dict], *, task_context: str | None = None,
+        include_completion: bool = True,
+    ) -> list[dict]:
+        """Include the comparison's exact provider history in context accounting."""
+        if self.config.gemini_request_profile == "legacy":
+            return history
+        return self._request_history(history)
+
+    def _finish_metadata(self, response, *, empty_text: bool) -> dict[str, JsonValue]:
+        """Preserve bounded response diagnostics for opt-in comparison evidence.
+
+        Args:
+            response: SDK response whose usage has already been accounted.
+            empty_text: Whether no usable text was returned.
+        Returns:
+            Legacy empty-text flag plus explicit comparison diagnostics when enabled.
+        Why:
+            STOP/empty output must remain distinguishable from reasoning truncation.
+        """
+        metadata: dict[str, JsonValue] = {"empty_text": empty_text}
+        if self.config.gemini_request_profile != "legacy":
+            candidates = response.candidates or []
+            reason = candidates[0].finish_reason if candidates else None
+            metadata["finish_reason"] = getattr(reason, "value", reason)
+            usage = response.usage_metadata
+            metadata["thoughts_token_count"] = getattr(usage, "thoughts_token_count", None)
+        return metadata
 
     def generate(
         self,
@@ -1847,7 +2002,7 @@ class GeminiAgent(Agent):
         # Gemini enforces strict role alternation (user/model must alternate).
         # Our shared history has 3 consecutive "assistant" messages per round
         # (one per agent). Collapse them before converting to Gemini format.
-        collapsed = _collapse_consecutive_roles(history)
+        collapsed = self._request_history(history)
 
         # Convert collapsed history → Gemini Content format.
         # Gemini uses "user"/"model" roles; our shared format uses "user"/"assistant".
@@ -1902,8 +2057,14 @@ class GeminiAgent(Agent):
         # The system instruction is passed via GenerateContentConfig, not as a message.
         config_kwargs: dict = {
             "system_instruction": system_prompt,
-            "max_output_tokens": 1024,
+            "max_output_tokens": self.config.gemini_max_output_tokens,
         }
+        if self.config.gemini_request_profile != "legacy":
+            config_kwargs["thinking_config"] = (
+                genai_types.ThinkingConfig(thinking_budget=self.config.gemini_thinking_budget)
+                if self.config.gemini_thinking_budget is not None
+                else genai_types.ThinkingConfig(thinking_level=self.config.gemini_thinking_level)
+            )
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
 
@@ -2045,7 +2206,7 @@ class GeminiAgent(Agent):
                 raw_text=None,
                 normalized_output=None,
                 response_format=ResponseFormat.MALFORMED.value,
-                finish_metadata={"empty_text": True},
+                finish_metadata=self._finish_metadata(response, empty_text=True),
             )
             diag = _build_gemini_diagnostic(response, gemini_contents)
             raise ValueError(
@@ -2055,6 +2216,7 @@ class GeminiAgent(Agent):
         parsed = _parse_model_text(
             raw_text,
             thinking_expected=self.thinking_enabled,
+            formal_task=is_conversation and task_context is not None and not include_completion,
         )
         final_input, final_output = _gemini_usage_counts(response.usage_metadata)
         self._finish_model_operation(
@@ -2064,7 +2226,7 @@ class GeminiAgent(Agent):
             raw_text=raw_text,
             normalized_output=parsed.message,
             response_format=parsed.response_format.value,
-            finish_metadata={"empty_text": False},
+            finish_metadata=self._finish_metadata(response, empty_text=False),
         )
         return AgentResponse(
             thinking=parsed.thinking,

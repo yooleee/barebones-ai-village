@@ -89,7 +89,7 @@ def test_repository_config_loads_with_expected_roster_order():
     """The checked-in configuration should satisfy the new contract unchanged in order."""
     config = load_config(PROJECT_ROOT / "config.yaml")
 
-    assert list(config.agents) == ["haiku", "gpt4o_mini", "gemini_flash"]
+    assert list(config.agents) == ["haiku", "luna", "gemini_36_flash"]
     assert [agent.provider for agent in config.agents.values()] == [
         "anthropic",
         "openai",
@@ -257,3 +257,65 @@ def test_invalid_yaml_is_wrapped_as_configuration_error(tmp_path):
 
     with pytest.raises(ConfigError, match="Invalid YAML"):
         load_config(path)
+
+
+def test_gemini_comparison_yaml_settings_reach_run_condition(tmp_path, valid_config_data):
+    # YAML and formal condition evidence must declare the same explicit generation choices.
+    from main import _generation_settings
+    data = deepcopy(valid_config_data)
+    data['agents']['haiku'].update(provider='google', gemini_request_profile='cooperative-text-v1',
+                                   gemini_thinking_level='low', gemini_max_output_tokens=2048)
+    config = load_config(_write_config(tmp_path, data))
+    settings = _generation_settings(config, list(config.agents.values()))['haiku']
+    assert settings['max_output_tokens'] == 2048
+    assert settings['gemini_thinking_level'] == 'low'
+    assert settings['gemini_request_profile'] == 'cooperative-text-v1'
+
+
+@pytest.mark.parametrize('overrides', [
+    {'gemini_request_profile': 'unknown'}, {'gemini_thinking_level': 'low'},
+    {'gemini_request_profile': 'cooperative-text-v1', 'gemini_thinking_level': 'minimal'},
+    {'gemini_request_profile': 'cooperative-text-v1', 'gemini_thinking_level': 'low', 'gemini_max_output_tokens': True},
+    {'gemini_request_profile': 'cooperative-text-v1', 'gemini_thinking_level': 'low', 'gemini_max_output_tokens': 0},
+    {'gemini_request_profile': 'cooperative-text-v1', 'gemini_thinking_level': 'low', 'provider': 'openai'},
+])
+def test_invalid_gemini_comparison_settings_fail_before_startup(tmp_path, valid_config_data, overrides):
+    # Reject ignored, unsupported, or ambiguous settings before credentials/provider setup.
+    data = deepcopy(valid_config_data)
+    data['agents']['haiku']['provider'] = 'google'
+    data['agents']['haiku'].update(overrides)
+    with pytest.raises(ConfigError):
+        load_config(_write_config(tmp_path, data))
+
+
+def test_comparison_tools_are_rejected_by_loader(tmp_path, valid_config_data):
+    # This profile has only been designed for text, not tool signatures/call IDs.
+    data = deepcopy(valid_config_data)
+    data['agents']['haiku'].update(provider='google', gemini_request_profile='cooperative-text-v1',
+                                   gemini_thinking_level='low')
+    data['cost_controls']['web_search_enabled'] = True
+    with pytest.raises(ConfigError, match='web_search_enabled=false'):
+        load_config(_write_config(tmp_path, data))
+
+
+@pytest.mark.parametrize('fields', [
+    {'gemini_thinking_level': 'low'},
+    {'gemini_thinking_level': 'low', 'gemini_thinking_budget': -1},
+    {'gemini_thinking_budget': True}, {'gemini_thinking_budget': -2},
+])
+def test_gemini_25_rejects_unsupported_reasoning_settings(fields):
+    # Invalid native settings must fail without a paid server rejection.
+    from village.config import AgentConfig
+    with pytest.raises(ConfigError):
+        AgentConfig(name='flash', model='gemini-2.5-flash', display_name='Flash', color='cyan',
+                    persona='Test', provider='google', gemini_request_profile='cooperative-text-v1', **fields)
+
+
+@pytest.mark.parametrize("limits", [{}, {"personal_summary": 8000},
+    {"personal_summary": True, "decision_extraction": 4000, "consensus_merge": 4000},
+    {"personal_summary": -1, "decision_extraction": 4000, "consensus_merge": 4000}])
+def test_reject_invalid_memory_allocations(limits):
+    # Direct construction must enforce the same complete, nonnegative stage map as YAML.
+    from village.config import CostControls
+    with pytest.raises(ConfigError):
+        CostControls(10, 0, 20000, False, False, memory_token_budgets=limits)

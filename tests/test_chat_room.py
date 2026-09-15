@@ -119,6 +119,7 @@ def _artifact_manifest(config: Config) -> RunManifest:
     base = _build_run_manifest(config, "Maintain the spec.")
     task = replace(
         base.task,
+        context_format=None,  # This fixture explicitly declares the formal artifact path.
         primary_artifact_role="primary_deliverable",
         expected_artifact_roles=["primary_deliverable"],
         artifact_media_type="application/json",
@@ -802,7 +803,7 @@ class TestCandidateBoundCompletion:
             context = kwargs["task_context"]
             instruction = kwargs["response_instruction"]
             if call_count == 1:
-                assert "FORMAL TASK RESPONSE" in instruction
+                assert "COOPERATIVE TASK RESPONSE" in instruction
                 assert "[ARTIFACT_SUBMISSION]" in instruction
                 return self._response(
                     "Here is the artifact.\n"
@@ -812,15 +813,14 @@ class TestCandidateBoundCompletion:
                 )
             if call_count == 2:
                 assert "ARTIFACT SUBMISSION FEEDBACK" not in context
-                assert "previous artifact submission was NOT accepted" in instruction
-                assert "No candidate was captured" in instruction
-                assert "Resubmit the artifact now" in instruction
+                assert "Previous action rejected: malformed_submission" in instruction
+                assert "Choose a valid action" in instruction
                 return self._response(
                     "[ARTIFACT_SUBMISSION]\n{\"value\":1}\n"
                     "[/ARTIFACT_SUBMISSION]",
                     "haiku",
                 )
-            assert "exact APPROVE control" in instruction
+            assert "Approval or withdrawal: only the exact control" in instruction
             assert "ARTIFACT SUBMISSION FEEDBACK" not in instruction
             return self._response(self._approval_from_context(context), "haiku")
 
@@ -2338,12 +2338,17 @@ def test_shutdown_write_failure_stops_later_agents_with_inspectable_evidence(
     assert any(stage.status is ShutdownStageStatus.FAILED for stage in manifest.lifecycle.shutdown_stages)
 
 
+@pytest.mark.parametrize("protected", [False, True])
 @patch("village.agent.anthropic.Anthropic")
 def test_recording_failure_after_memory_replacement_stops_with_actual_growth(
-    mock_sdk, tmp_path, monkeypatch,
+    mock_sdk, tmp_path, monkeypatch, protected,
 ):
     # The event sink's synchronization fails only after the first memory file exists.
     config = _make_config(max_turns=1)
+    if protected:
+        config.cost_controls.memory_token_budgets = {
+            "personal_summary": 8000, "decision_extraction": 4000, "consensus_merge": 4000,
+        }
     config.cost_controls.user_input_enabled = False
     config.agents.pop("gemini_flash")
     for cfg in config.agents.values():
@@ -2434,3 +2439,63 @@ def test_room_requires_explicit_policy_or_legacy_memory(tmp_path):
         room.run("G")
     agent.generate.assert_not_called()
     assert room.session_state.termination_reason is TerminationReason.ERROR
+
+
+def test_ordinary_chat_keeps_observer_transition(tmp_path, monkeypatch):
+    # The formal wording change must not alter ordinary interactive chat's pass turn.
+    monkeypatch.setattr("village.chat_room.prompt_user", lambda **_: "")
+    agents = [_make_mock_agent("haiku")]
+    room = _make_room(agents=agents, max_turns=2)
+    room.run("Discuss the ordinary chat topic.")
+    histories = [c.kwargs["history"] for c in agents[0].generate.call_args_list
+                 if "history" in c.kwargs]
+    assert any(any(m["content"] == "[User is observing this round - continue the discussion]"
+                   for m in history) for history in histories)
+    assert all(not any(m["content"].startswith("Runtime turn transition.") for m in history)
+               for history in histories)
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+@patch("village.agent.anthropic.Anthropic")
+def test_ordinary_protected_memory_after_conversation_budget(mock_sdk, tmp_path, persistent):
+    # Real adapters/recording with an SDK stub exercise shutdown after both agents exhaust conversation.
+    config = _make_config(max_turns=2, cap=12)
+    config.cost_controls.user_input_enabled = False
+    config.cost_controls.memory_token_budgets = {
+        "personal_summary": 12, "decision_extraction": 12, "consensus_merge": 12,
+    }
+    config.agents.pop("gemini_flash")
+    for cfg in config.agents.values():
+        cfg.provider = "anthropic"
+    if not persistent:
+        config.experiment.memory_policy_name = "no-persistence"
+    root = tmp_path / "memory"
+    recorder = RunBundleRecorder(tmp_path / "runs", _build_run_manifest(config, "G", memory_root=root))
+    cost = CostController(config, list(config.agents))
+    agents = [ClaudeAgent(cfg, thinking_enabled=False, recorder=recorder,
+                         cost_estimator=cost.estimate_cost, usage_recorder=cost.record,
+                         model_budget_gate=cost.budget_remaining)
+              for cfg in config.agents.values()]
+    texts = ["A contribution"] * 2 + [
+        "SUMMARY: Keep Wednesday.\nMY_CONTRIBUTIONS: Agreed.\nOPEN_QUESTIONS: none"
+    ] * 2 + ["DECISION: Meet Wednesday."] * 3
+    mock_sdk.return_value.messages.create.side_effect = [SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+    ) for text in texts]
+    room = ChatRoom(agents, cost, config, {"personal": {}}, recorder=recorder,
+                    memory_root=root, log_root=tmp_path / "logs",
+                    memory_context=(None if persistent else memory_module.NoPersistenceMemoryContext(
+                        list(config.agents), window=config.cost_controls.memory_history_window,
+                        memory_root=root)))
+    room.run("G")
+    events = [EventRecord.from_json(line) for line in recorder.events_path.read_text().splitlines()]
+    purposes = [e.payload["purpose"] for e in events if e.event_type is EventType.MODEL_OPERATION_STARTED]
+    assert purposes == (["conversation"] * 2 + (["personal_summary"] * 2 +
+        ["decision_extraction"] * 2 + ["consensus_merge"] if persistent else []))
+    manifest = RunManifest.from_json((recorder.bundle_path / "manifest.json").read_text())
+    assert manifest.execution.memory_token_budgets == config.cost_controls.memory_token_budgets
+    assert manifest.lifecycle.termination_reason is ExperimentTerminationReason.BUDGET_EXHAUSTED
+    assert (root / "shared.json").exists() == persistent
+    from experiment.inspection import inspect_run_bundle
+    assert inspect_run_bundle(recorder.bundle_path).status.value == "valid"

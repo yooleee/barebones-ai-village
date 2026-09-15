@@ -123,23 +123,9 @@ def _model_prices(
         The manifest needs exact model rates for later recomputation, including
         configurations where multiple agents use the same provider model.
     """
-    rates = {
-        "anthropic": (
-            config.pricing.claude_haiku_input,
-            config.pricing.claude_haiku_output,
-        ),
-        "openai": (
-            config.pricing.gpt4o_mini_input,
-            config.pricing.gpt4o_mini_output,
-        ),
-        "google": (
-            config.pricing.gemini_flash_input,
-            config.pricing.gemini_flash_output,
-        ),
-    }
     unique: dict[tuple[str, str], ModelPrice] = {}
     for agent_config in active_configs:
-        input_rate, output_rate = rates[agent_config.provider]
+        input_rate, output_rate = config.pricing.rates_for(agent_config)
         key = (agent_config.provider, agent_config.model)
         unique[key] = ModelPrice(
             provider=agent_config.provider,
@@ -155,7 +141,7 @@ def _generation_settings(
     active_configs: list[AgentConfig],
 ) -> dict[str, dict[str, bool | int | str]]:
     """Return model-call and prompt-mode settings that affect agent output."""
-    return {
+    settings = {
         agent.name: {
             "max_output_tokens": 1024,
             "temperature": "provider_default",
@@ -164,6 +150,29 @@ def _generation_settings(
         }
         for agent in active_configs
     }
+
+    for agent in active_configs:
+        if agent.provider == "anthropic":
+            settings[agent.name]["max_output_tokens"] = agent.anthropic_max_output_tokens
+            if agent.anthropic_thinking_budget is not None:
+                settings[agent.name]["anthropic_thinking_budget"] = agent.anthropic_thinking_budget
+                settings[agent.name]["anthropic_thinking_type"] = "enabled"
+        if agent.model == "gpt-5.6-luna":
+            settings[agent.name].update(
+                max_output_tokens=agent.openai_max_completion_tokens,
+                max_completion_tokens=agent.openai_max_completion_tokens,
+                reasoning_effort=agent.openai_reasoning_effort,
+            )
+        if agent.gemini_request_profile != "legacy":
+            settings[agent.name].update(
+                max_output_tokens=agent.gemini_max_output_tokens,
+                gemini_request_profile=agent.gemini_request_profile,
+            )
+            if agent.gemini_thinking_budget is not None:
+                settings[agent.name]["gemini_thinking_budget"] = agent.gemini_thinking_budget
+            else:
+                settings[agent.name]["gemini_thinking_level"] = agent.gemini_thinking_level
+    return settings
 
 
 def _enabled_tools(config: Config) -> list[str]:
@@ -341,6 +350,7 @@ def _build_run_manifest(
     task = TaskContract(
         prompt=goal,
         semantic=semantic,
+        context_format="conversation-v1" if run_plan is None else None,
         prior_references=prior_references,
         primary_artifact_role=primary_artifact_role,
         expected_artifact_roles=expected_artifact_roles,
@@ -360,7 +370,7 @@ def _build_run_manifest(
         context_hash=task_context_sha256(rendered_context),
     )
     return RunManifest(
-        schema_version="1.8.0",
+        schema_version="1.9.0",
         run_id=run_id,
         created_at=now,
         identity=identity,
@@ -382,6 +392,10 @@ def _build_run_manifest(
             tools=_enabled_tools(config),
             context_token_limit=None,
             per_agent_token_cap=controls.per_agent_token_cap,
+            memory_token_budgets=(
+                dict(controls.memory_token_budgets)
+                if run_plan is None and controls.memory_token_budgets is not None else None
+            ),
             max_rounds=controls.max_turns_per_session,
             max_cost_usd=None,
             budget_plan=(
@@ -423,6 +437,22 @@ def _build_run_manifest(
     )
 
 
+def _memory_startup_message(error: Exception) -> str:
+    """Describe a memory startup failure without exposing source contents.
+
+    Args:
+        error: Exception raised during memory loading or validation.
+    Returns:
+        Generic failure text plus a safe source diagnostic when available.
+    Why:
+        Operators need file locations, but arbitrary exception text may contain memory.
+    """
+    message = "Memory startup validation or loading failed."
+    if isinstance(error, memory_module.MemorySourceError):
+        message += f" {error}"
+    return message
+
+
 def _finalize_startup_failure(
     recorder: RunBundleRecorder, error: Exception, *,
     stage: str = "provider", termination_reason: TerminationReason = TerminationReason.PROVIDER_FAILURE,
@@ -442,7 +472,7 @@ def _finalize_startup_failure(
         A created bundle should not remain ambiguously running when startup exits
         through a known memory or provider initialization failure.
     """
-    message = "Memory startup validation or loading failed." if stage == "memory" else str(error)[:500]
+    message = _memory_startup_message(error) if stage == "memory" else str(error)[:500]
     if stage == "memory":
         for shutdown_stage in recorder.manifest.lifecycle.requested_shutdown_stages:
             recorder.record_event(
@@ -585,7 +615,7 @@ def run_session(
             )
         except RecorderError as recorder_error:
             raise SessionStartupError("Failed to record memory startup failure.") from recorder_error
-        raise SessionStartupError("Memory startup validation or loading failed.") from exc
+        raise SessionStartupError(_memory_startup_message(exc)) from exc
 
     builder = agent_builder or build_agents
     try:

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from experiment.evaluation import EvaluationError, load_evaluation_bundle
+from experiment.evaluation import EvaluationError, evaluation_candidates, load_evaluation_bundle
 from experiment.fixtures import LoadedFixtureSplit
 from experiment.protocol import (
     ConditionSpec,
@@ -113,6 +113,7 @@ def plan_fixture_sequence(
     experiment_id: str,
     trial_id: str,
     condition: ConditionSpec,
+    allow_budget_override: bool = False,
 ) -> SequencePlan:
     """Join one fixture sequence to a condition without resolving future outputs.
 
@@ -122,6 +123,7 @@ def plan_fixture_sequence(
         experiment_id: Study identity shared by every sequence run.
         trial_id: Matched stochastic repetition shared by every sequence run.
         condition: Exact roster, memory, prompt, generation, tool, and budget arm.
+        allow_budget_override: Permit an explicitly planned condition budget instead of fixture defaults.
 
     Returns:
         An immutable plan containing only model-visible definitions and instances.
@@ -158,7 +160,7 @@ def plan_fixture_sequence(
         for task_instance_id in sequence.task_instance_ids:
             instance = fixtures.task_instances[task_instance_id]
             definition = fixtures.task_definitions[instance.task_definition_id]
-            if condition.budget != definition.default_budget:
+            if not allow_budget_override and condition.budget != definition.default_budget:
                 raise SequencePlanningError(
                     "The planned condition budget must match every task definition's "
                     "declared default budget in the initial pilot."
@@ -315,7 +317,7 @@ def _load_completed_artifact(
     expected_role = definition.primary_artifact_role
     matches = [
         artifact
-        for artifact in bundle.artifacts
+        for artifact in evaluation_candidates(bundle)
         if artifact.task_instance_id == instance.task_instance_id
         and artifact.role.value == expected_role
     ]

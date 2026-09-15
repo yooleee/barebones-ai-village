@@ -163,6 +163,23 @@ class TestParseCompleteVote:
         """An inline tag may be quoted or conditional, so it is not a vote."""
         assert _parse_complete_vote("I think we're done [COMPLETE] for now.") is False
 
+    def test_accepts_terminal_vote_after_finished_sentence(self):
+        # Pair 2 expressed completion inline, which must not force more rounds.
+        assert _parse_complete_vote("The plan is complete and ready for launch. [COMPLETE]")
+
+    @pytest.mark.parametrize("message", [
+        '"The plan is complete. [COMPLETE]"',
+        "> The plan is complete. [COMPLETE]",
+        "```text\nThe plan is complete. [COMPLETE]",
+        "If everyone agrees, we are finished. [COMPLETE]",
+        "We could finish now. [COMPLETE]",
+        "Someone said [COMPLETE]",
+        "The plan is complete. [COMPLETE] More to do.",
+    ])
+    def test_rejects_quoted_conditional_or_nonterminal_votes(self, message):
+        # A mention or hypothetical completion is not the speaker's terminal vote.
+        assert not _parse_complete_vote(message)
+
     def test_case_insensitive(self):
         """A standalone tag should be detected regardless of casing."""
         assert _parse_complete_vote("[complete]") is True
@@ -1537,3 +1554,170 @@ def test_agent_rejects_another_recipients_contribution_before_provider(mock_clie
     with pytest.raises(MemoryContextError):
         agent.generate([], "G", memory_contribution=contribution)
     mock_client.return_value.messages.create.assert_not_called()
+
+
+@patch.dict("os.environ", {"GOOGLE_API_KEY": "offline-placeholder"})
+@patch("village.agent.genai.Client")
+def test_gemini_comparison_records_and_measures_the_actual_request(mock_client_cls):
+    """The comparison must end in user text without changing shared history."""
+    from copy import deepcopy
+    from google.genai import types
+    config = AgentConfig(
+        name="gemini_flash", model="gemini-3.8-flash", display_name="Flash",
+        color="cyan", persona="Be precise.", provider="google",
+        gemini_request_profile="cooperative-text-v1", gemini_thinking_level="low",
+        gemini_max_output_tokens=2048,
+    )
+    # The real SDK response type exercises STOP with no text, as observed live.
+    mock_client_cls.return_value.models.generate_content.return_value = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[]), finish_reason="STOP")],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=2444, thoughts_token_count=0, total_token_count=2444),
+    )
+    recorder = MagicMock()
+    agent = GeminiAgent(config, thinking_enabled=False, recorder=recorder,
+                        cost_estimator=lambda *args: 0.0007332,
+                        usage_recorder=lambda *args: None)
+    history = [{"role": "user", "content": "Review the candidate."},
+               {"role": "assistant", "content": "[Mini]: candidate text"}]
+    original = deepcopy(history)
+    measured = agent.measure_context_bytes(history, "Test.")
+    with pytest.raises(ValueError, match="Gemini returned no text content"):
+        agent.generate(history, "Test.")
+    request = mock_client_cls.return_value.models.generate_content.call_args.kwargs
+    assert history == original
+    assert [c.role for c in request["contents"]] == ["user", "model", "user"]
+    assert request["contents"][1].parts[0].text == "[Mini]: candidate text"
+    assert "Flash" in request["contents"][-1].parts[0].text
+    assert request["config"].max_output_tokens == 2048
+    assert request["config"].thinking_config.thinking_level.value == "LOW"
+    started = recorder.record_event.call_args_list[0].args[1]
+    import json
+    assert [m["content"] for m in started["input_messages"]] == [c.parts[0].text for c in request["contents"]]
+    assert measured.history_bytes == len(json.dumps(started["input_messages"], ensure_ascii=False,
+                                                  sort_keys=True, separators=(",", ":")).encode())
+    finished = recorder.record_event.call_args_list[-1].args[1]
+    assert finished["response_format"] == "malformed"
+    assert finished["input_tokens"] == 2444
+    assert finished["finish_metadata"]["finish_reason"] == "STOP"
+    assert finished["finish_metadata"]["thoughts_token_count"] == 0
+
+
+@patch('village.agent.genai.Client')
+def test_gemini_comparison_rejects_tools_before_constructing_client(mock_client):
+    # Direct dataclass users must receive the same guard as YAML callers.
+    config = AgentConfig(name='gemini_flash', model='gemini-3.8-flash', display_name='Flash',
+                         color='cyan', persona='Test', provider='google',
+                         gemini_request_profile='cooperative-text-v1', gemini_thinking_level='low')
+    with pytest.raises(ValueError, match='tools disabled'):
+        GeminiAgent(config, thinking_enabled=False, web_search_enabled=True)
+    mock_client.assert_not_called()
+
+
+@pytest.mark.parametrize('history', [[], [{'role': 'user', 'content': 'Summarize this session.'}]])
+@patch.dict('os.environ', {'GOOGLE_API_KEY': 'offline-placeholder'})
+@patch('village.agent.genai.Client')
+def test_comparison_handles_empty_and_user_ending_history(mock_client, history):
+    # Lifecycle calls already end in user text, and isolated probes may have no transcript.
+    from copy import deepcopy
+    from google.genai import types
+    original = deepcopy(history)
+    config = AgentConfig(name='gemini_flash', model='gemini-3.8-flash', display_name='Flash',
+                         color='cyan', persona='Test', provider='google',
+                         gemini_request_profile='cooperative-text-v1', gemini_thinking_level='low')
+    mock_client.return_value.models.generate_content.return_value = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role='model', parts=[types.Part(text='[MESSAGE] Done.')]),
+                                   finish_reason='STOP')],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=10, candidates_token_count=3),
+    )
+    agent = GeminiAgent(config, thinking_enabled=False)
+    agent.generate(history, 'Test.')
+    request = mock_client.return_value.models.generate_content.call_args.kwargs
+    assert history == original
+    assert len(request['contents']) == 1
+    assert request['contents'][0].role == 'user'
+    assert 'NEXT RESPONSE' in request['contents'][0].parts[0].text
+    if original:
+        assert request['contents'][0].parts[0].text.startswith(original[0]['content'])
+
+
+@patch.dict('os.environ', {'GOOGLE_API_KEY': 'offline-placeholder'})
+@patch('village.agent.genai.Client')
+def test_gemini_25_comparison_uses_budget_without_thinking_level(mock_client):
+    # GenerateContent 2.5 rejects thinking_level even though the SDK accepts the field.
+    from google.genai import types
+    config = AgentConfig(name='gemini_flash', model='gemini-2.5-flash', display_name='Flash',
+                         color='cyan', persona='Test', provider='google',
+                         gemini_request_profile='cooperative-text-v1', gemini_thinking_budget=-1)
+    mock_client.return_value.models.generate_content.return_value = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role='model', parts=[types.Part(text='[DISCUSS]\nReady.')]), finish_reason='STOP')],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=10, candidates_token_count=3),
+    )
+    agent = GeminiAgent(config, thinking_enabled=False)
+    agent.generate([{'role': 'assistant', 'content': '[Mini]: candidate'}], 'Test.')
+    request = mock_client.return_value.models.generate_content.call_args.kwargs
+    assert request['model'] == 'gemini-2.5-flash'
+    assert request['contents'][-1].role == 'user'
+    assert request['config'].thinking_config.thinking_budget == -1
+    assert request['config'].thinking_config.thinking_level is None
+    assert request['config'].max_output_tokens == 1024
+
+
+@patch("village.agent.openai.OpenAI")
+def test_openai_cooperative_turn_is_addressed_recorded_and_measured(mock_client_cls):
+    # Simulate the observed prefixed approval at the SDK boundary, without a provider.
+    import json
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from experiment.cooperation import parse_task_action
+
+    raw = '[Mini]: [APPROVE candidate=3a1fb304-794a-4112-a195-e4fdda618525 sha256=' + 'a' * 64 + ']'
+    mock_client_cls.return_value.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=raw, tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=20, completion_tokens=10),
+    )
+    recorder = MagicMock()
+    agent = OpenAIAgent(_make_agent_config("mini"), thinking_enabled=False,
+                        recorder=recorder, cost_estimator=lambda *args: 0,
+                        usage_recorder=lambda *args: None)
+    history = [{"role": "assistant", "content": "[Haiku]: prior approval"}]
+    original = deepcopy(history)
+    kwargs = dict(task_context="Authoritative candidate: final", include_completion=False)
+    measured = agent.measure_context_bytes(history, "Goal", **kwargs)
+    result = agent.generate(history, "Goal", **kwargs)
+    sent = mock_client_cls.return_value.chat.completions.create.call_args.kwargs["messages"]
+    assert sent[-1]["role"] == "user"
+    assert "Mini" in sent[-1]["content"] and "participant mini" in sent[-1]["content"]
+    assert "authoritative" in sent[-1]["content"]
+    assert sent[1:-1] == original and history == original
+    started = recorder.record_event.call_args_list[0].args[1]
+    assert started["input_messages"] == sent[1:]
+    assert measured.history_bytes == len(json.dumps(sent[1:], ensure_ascii=False,
+        sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    assert measured.total_bytes == len(sent[0]["content"].encode("utf-8")) + measured.history_bytes
+    assert result.message == raw
+    assert parse_task_action(result.message).kind == "invalid"
+    assert parse_task_action(result.message.removeprefix("[Mini]: ")).kind == "approve"
+
+
+@pytest.mark.parametrize("task_context,include_completion,purpose", [
+    (None, True, ModelOperationPurpose.CONVERSATION),
+    ("Legacy task", True, ModelOperationPurpose.CONVERSATION),
+    (None, False, ModelOperationPurpose.CONVERSATION),
+    ("Task", False, ModelOperationPurpose.PERSONAL_SUMMARY),
+    ("Task", False, ModelOperationPurpose.TOOL_FOLLOWUP),
+])
+@patch("village.agent.openai.OpenAI")
+def test_openai_other_calls_keep_history(mock_client_cls, task_context, include_completion, purpose):
+    # Lifecycle and legacy calls must not acquire cooperative turn instructions.
+    from types import SimpleNamespace
+    mock_client_cls.return_value.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="Done", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
+    )
+    agent = OpenAIAgent(_make_agent_config("mini"), thinking_enabled=False)
+    history = [{"role": "user", "content": "Continue"}]
+    agent.generate(history, "Goal", task_context=task_context,
+                   include_completion=include_completion, purpose=purpose)
+    sent = mock_client_cls.return_value.chat.completions.create.call_args.kwargs["messages"]
+    assert sent[1:] == history

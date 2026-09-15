@@ -252,7 +252,7 @@ def _validate_memory_evidence(
     Historical runs retain their original inspection rules. Incomplete operations
     in interrupted bundles remain visible without inventing terminal storage facts.
     """
-    if manifest.schema_version not in {"1.7.0", "1.8.0"}:
+    if manifest.schema_version not in {"1.7.0", "1.8.0", "1.9.0"}:
         return
     expected_policy = {"name": manifest.memory.policy_name, "version": manifest.memory.policy_version}
     starts = {}
@@ -760,6 +760,7 @@ def _validate_captured_artifacts(
             "1.6.0",
             "1.7.0",
             "1.8.0",
+            "1.9.0",
         }:
             _add_issue(
                 issues,
@@ -915,6 +916,7 @@ def _validate_captured_artifacts(
         "1.6.0",
         "1.7.0",
         "1.8.0",
+            "1.9.0",
     }:
         if not artifacts_dir.is_dir():
             _add_issue(
@@ -1169,6 +1171,12 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
         successful_models,
         issues,
     )
+    if manifest is not None:
+        from experiment.cooperation import validate_cooperative_evidence
+        try:
+            validate_cooperative_evidence(manifest, events)
+        except (ValueError, KeyError, TypeError) as exc:
+            _add_issue(issues, IssueSeverity.ERROR, "cooperative_evidence_mismatch", str(exc))
     grader_results = _load_grader_results(bundle, manifest, events, issues)
 
     if manifest is not None:

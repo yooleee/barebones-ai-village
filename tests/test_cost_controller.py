@@ -212,3 +212,52 @@ class TestGetReport:
         assert report.estimated_cost_usd == 0.0
         assert report.total_input_tokens == 0
         assert report.total_output_tokens == 0
+
+
+def test_protected_memory_budgets_survive_conversation_exhaustion():
+    # Conversation cannot starve maintenance, and each stage/owner has its own reserve.
+    config = _make_config(per_agent_token_cap=100)
+    config.cost_controls.memory_token_budgets = {
+        "personal_summary": 80, "decision_extraction": 40, "consensus_merge": 40,
+    }
+    cc = CostController(config, ["haiku", "gpt4o_mini"])
+    cc.record("haiku", 100, 1)
+    assert not cc.budget_remaining("haiku")
+    assert cc.budget_remaining("haiku", ModelOperationPurpose.PERSONAL_SUMMARY)
+    cc.record("haiku", 80, 1, ModelOperationPurpose.PERSONAL_SUMMARY)
+    assert not cc.budget_remaining("haiku", ModelOperationPurpose.PERSONAL_SUMMARY)
+    assert cc.budget_remaining("gpt4o_mini", ModelOperationPurpose.PERSONAL_SUMMARY)
+    assert cc.budget_remaining("haiku", ModelOperationPurpose.DECISION_EXTRACTION)
+    cc.record("haiku", 40, 0, ModelOperationPurpose.DECISION_EXTRACTION)
+    assert not cc.budget_remaining("haiku", ModelOperationPurpose.DECISION_EXTRACTION)
+    assert cc.budget_remaining("haiku", ModelOperationPurpose.CONSENSUS_MERGE)
+    cc.record("haiku", 40, 0, ModelOperationPurpose.CONSENSUS_MERGE)
+    assert not cc.budget_remaining("gpt4o_mini", ModelOperationPurpose.CONSENSUS_MERGE)
+
+
+def test_protected_memory_does_not_revive_provider_silence():
+    # A maintenance reserve must not bypass a participant disabled for provider errors.
+    config = _make_config()
+    config.cost_controls.memory_token_budgets = {
+        "personal_summary": 80, "decision_extraction": 40, "consensus_merge": 40,
+    }
+    cc = CostController(config, ["haiku"])
+    cc.silence("haiku")
+    assert not cc.budget_remaining("haiku", ModelOperationPurpose.PERSONAL_SUMMARY)
+
+
+def test_formal_budget_keeps_precedence_over_ordinary_reserves():
+    # Formal plans retain their declared purpose limits even if local YAML enables reserves.
+    config = _make_config(per_agent_token_cap=1)
+    config.cost_controls.memory_token_budgets = {
+        "personal_summary": 0, "decision_extraction": 0, "consensus_merge": 0,
+    }
+    cc = CostController(config, ["haiku"], BudgetPlan(
+        context_max_bytes_per_call=32000, memory_max_bytes_per_call=18000,
+        memory_state_max_bytes=32000, inference_max_calls=10, inference_max_tokens=1000,
+        inference_max_cost_usd=1, shutdown_max_calls=10, shutdown_max_tokens=1000,
+        shutdown_max_cost_usd=1, evaluation_max_calls=0, evaluation_max_tokens=0,
+        evaluation_max_cost_usd=0, tool_max_calls=0, tool_max_result_bytes=0,
+    ))
+    cc.record("haiku", 2, 0)
+    assert cc.budget_remaining("haiku", ModelOperationPurpose.PERSONAL_SUMMARY)

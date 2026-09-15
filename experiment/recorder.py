@@ -311,6 +311,14 @@ def validate_grader_result_for_bundle(
             artifact = ArtifactRecord.from_dict(raw_artifact)
             captured_artifact_ids.add(artifact.artifact_id)
             captured_artifact_hashes.add(artifact.sha256)
+    if manifest.schema_version == "1.9.0" and manifest.task.primary_artifact_role is not None:
+        from experiment.cooperation import validate_cooperative_evidence
+        try:
+            target = validate_cooperative_evidence(manifest, events)
+        except ValueError as exc:
+            raise RecorderStateError("Invalid cooperative evaluation evidence.") from exc
+        if result.artifact_ids != ([target] if target else []):
+            raise RecorderStateError("Grader must evaluate the final cooperative candidate.")
     missing_artifacts = set(result.artifact_ids) - captured_artifact_ids
     if missing_artifacts:
         missing = ", ".join(sorted(missing_artifacts))
@@ -566,6 +574,16 @@ def validate_outcome_for_bundle(
         if isinstance(raw_artifact, dict):
             artifact = ArtifactRecord.from_dict(raw_artifact)
             bundle_artifacts[artifact.relative_path] = artifact
+    if manifest.schema_version == "1.9.0" and manifest.task.primary_artifact_role is not None:
+        from experiment.cooperation import validate_cooperative_evidence
+        try:
+            target = validate_cooperative_evidence(manifest, events)
+        except ValueError as exc:
+            raise RecorderStateError("Invalid cooperative outcome evidence.") from exc
+        selected = [a for a in bundle_artifacts.values() if a.artifact_id == target]
+        expected = [(a.relative_path, a.sha256) for a in selected]
+        if [(a.reference, a.sha256) for a in outcome.artifacts] != expected:
+            raise RecorderStateError("Outcome must reference the final cooperative candidate.")
     if outcome.grader_results:
         # Outcome validation is also used by the inspector, which supplies only
         # parsed records. File and hash validation remains at the writer and
@@ -870,7 +888,7 @@ class RunBundleRecorder:
             Only previously synchronized records may authorize memory application.
             Offline inspection remains independent of these live registries.
         """
-        if self._manifest.schema_version not in {"1.7.0", "1.8.0"}:
+        if self._manifest.schema_version not in {"1.7.0", "1.8.0", "1.9.0"}:
             return
         payload = event.payload
         if event.event_type is EventType.MEMORY_OPERATION:
@@ -970,7 +988,7 @@ class RunBundleRecorder:
             raise RecorderWriteError(
                 f"Failed to append {self.events_path.name}: {exc}"
             ) from exc
-        if self._manifest.schema_version in {"1.7.0", "1.8.0"}:
+        if self._manifest.schema_version in {"1.7.0", "1.8.0", "1.9.0"}:
             if event.event_type is EventType.MEMORY_OPERATION:
                 registry = self._memory_starts if payload["phase"] == "started" else self._memory_terminals
                 registry[event.operation_id] = event

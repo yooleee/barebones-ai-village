@@ -1,0 +1,1 @@
+{"artifact_availability":{"dev-workshop-repair-step-1":[]},"memory_only_fact_ids":[],"reset_before":true,"restart_policy":"new_run_only","scenario_id":"dev-workshop-repair","schema_name":"ai-village-task-protocol","schema_version":"1.1.0","sequence_id":"dev-workshop-repair-sequence","split":"development","task_instance_ids":["dev-workshop-repair-step-1"]}

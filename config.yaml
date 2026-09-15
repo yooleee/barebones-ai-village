@@ -9,8 +9,12 @@
 cost_controls:
   max_turns_per_session: 10         # Full rounds (each = 3 agent turns + 1 user turn)
   inter_turn_delay_seconds: 1.5     # Sleep between agent turns (rate limit buffer)
-  per_agent_token_cap: 20000        # Soft pre-call cap across conversation and shutdown calls
-  thinking_enabled: true            # Set false to skip [THINKING] block and save ~30% tokens
+  per_agent_token_cap: 20000        # Conversation cap when protected memory budgets are enabled
+  memory_token_budgets:             # Input + output tokens, separate reported-usage gates
+    personal_summary: 8000         # Per participant
+    decision_extraction: 4000      # Per participant
+    consensus_merge: 4000          # Shared across the session
+  thinking_enabled: true            # Prompted rationale only. Native reasoning is configured per model
   user_input_enabled: false          # Set false to run fully autonomous sessions without user prompts
   memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section
   web_search_enabled: false          # Set true to give agents web_search and read_url tools (requires TAVILY_API_KEY)
@@ -20,6 +24,13 @@ cost_controls:
 # Standard synchronous text prices per million tokens (USD), verified 2026-09-03.
 # See docs/reference/PRICING.md for official sources, refresh procedure, and estimate limitations.
 pricing:
+  model_rates:
+    google/gemini-3.6-flash:  # Promotional rates through 2026-12-31, verified 2026-09-11
+      input: 0.75
+      output: 3.75
+    openai/gpt-5.6-luna:  # Standard rates verified 2026-09-11
+      input: 0.20
+      output: 1.20
   claude_haiku_input: 1.00          # claude-haiku-4-5 input price per 1M tokens
   claude_haiku_output: 5.00         # claude-haiku-4-5 output price per 1M tokens
   gpt4o_mini_input: 0.15            # gpt-4o-mini input price per 1M tokens
@@ -48,6 +59,8 @@ agents:
     provider: "anthropic"             # Selects the provider adapter
     enabled: true                      # Enabled agents will run in YAML declaration order
     model: "claude-haiku-4-5-20251001"
+    anthropic_thinking_budget: 1024
+    anthropic_max_output_tokens: 4096
     display_name: "Haiku"
     color: "cyan"                   # rich terminal color for this agent's panel
     persona: |
@@ -60,24 +73,29 @@ agents:
       rounds on the same point, push the group to make a final call and move on.
       Keep your messages under 150 words.
 
-  gpt4o_mini:
+  luna:
     provider: "openai"
     enabled: true
-    model: "gpt-4o-mini"
-    display_name: "Mini"
+    model: "gpt-5.6-luna"
+    openai_reasoning_effort: "low"
+    openai_max_completion_tokens: 4096
+    display_name: "Luna"
     color: "green"
     persona: |
-      You are Mini, a creative and enthusiastic collaborator. You enjoy brainstorming
+      You are Luna, a creative and enthusiastic collaborator. You enjoy brainstorming
       and connecting ideas across domains. You often propose novel angles or examples
       others haven't considered. You work only within this conversation — never
       promise to take external actions like creating files, writing code elsewhere,
       or building things outside the chat. Instead, propose concrete decisions the
       group can agree on here and now. Keep your messages under 150 words.
 
-  gemini_flash:
+  gemini_36_flash:
     provider: "google"
     enabled: true
-    model: "gemini-2.5-flash"
+    model: "gemini-3.6-flash"
+    gemini_request_profile: "text-v1"
+    gemini_thinking_level: "low"
+    gemini_max_output_tokens: 4096
     display_name: "Flash"
     color: "yellow"
     persona: |

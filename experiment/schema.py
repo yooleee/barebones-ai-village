@@ -18,9 +18,9 @@ from uuid import UUID
 
 
 EXPERIMENT_SCHEMA_NAME = "ai-village-experiment"
-EXPERIMENT_SCHEMA_VERSION = "1.8.0"
+EXPERIMENT_SCHEMA_VERSION = "1.9.0"
 SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS = frozenset(
-    {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+    {"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
 )
 
 JsonValue = (
@@ -65,6 +65,15 @@ TASK_SEMANTIC_REQUIREMENTS = {
         "Inspect the declared prior artifact and report whether it satisfies the "
         "current request. Verification alone must not be described as new production."
     ),
+}
+
+
+CONVERSATION_SEMANTIC_REQUIREMENTS = {
+    TaskSemantic.PRODUCE_NEW: "Address the current request. An earlier completion claim does not fulfill it.",
+    TaskSemantic.CONTINUE: "Continue the declared prior work while preserving requirements that still apply.",
+    TaskSemantic.REVISE: "Revise the declared prior work according to the current request, preserving unaffected requirements.",
+    TaskSemantic.REUSE_IF_VALID: "Check the declared prior work against the current request. Reuse it if valid, otherwise correct it.",
+    TaskSemantic.VERIFY: "Assess whether the declared prior work satisfies the current request. Distinguish verification from new work.",
 }
 
 
@@ -203,6 +212,8 @@ class EventType(str, Enum):
     TOOL_OPERATION_FINISHED = "tool_operation_finished"
     TOOL_OPERATION_FAILED = "tool_operation_failed"
     TURN_COMMITTED = "turn_committed"
+    TASK_ACTION_RECORDED = "task_action_recorded"
+    EVALUATION_TARGET_SELECTED = "evaluation_target_selected"
     ARTIFACT_CAPTURED = "artifact_captured"
     ARTIFACT_CAPTURE_FAILED = "artifact_capture_failed"
     ARTIFACT_CANDIDATE_SELECTED = "artifact_candidate_selected"
@@ -571,9 +582,19 @@ class TaskContract:
     artifact_serialization_version: str | None = None
     prior_artifact_bindings: list[ResolvedArtifactBinding] | None = None
     inputs: dict[str, JsonValue] | None = None
+    # None preserves the original renderer and context hashes for historical runs.
+    context_format: str | None = None
 
     def __post_init__(self) -> None:
         """Require references for task semantics that depend on prior state."""
+        if self.context_format not in (None, "conversation-v1"):
+            raise SchemaValidationError("Unknown task.context_format.")
+        if self.context_format == "conversation-v1" and (
+            self.primary_artifact_role is not None or self.expected_artifact_roles
+            or self.artifact_media_type is not None or self.artifact_serialization_version is not None
+            or self.inputs is not None or self.prior_artifact_bindings
+        ):
+            raise SchemaValidationError("Conversation context cannot replace a declared artifact contract.")
         _require_string(self.prompt, "task.prompt")
         _require_enum(self.semantic, TaskSemantic, "task.semantic")
         if self.inputs is not None:
@@ -740,14 +761,15 @@ def render_task_context(
 
     Args:
         identity: Experimental identities and optional sequence position for the run.
-        task: Exact objective, semantic, artifact role, and declared references.
+        task: Exact objective, semantic, artifact role, declared references, and context format.
         resolved_prior_artifacts: Exact text keyed by every declared prior reference.
 
     Returns:
         Deterministic task-context text shared by all task-facing agents.
 
     Why:
-        One renderer prevents condition-specific semantic wording. Exact-key
+        A recorded format keeps ordinary wording separate without changing historical
+        context hashes or explicit artifact contracts. Exact-key
         validation also stops missing or undeclared prior content before any model
         provider is constructed.
     """
@@ -788,8 +810,9 @@ def render_task_context(
     definition = identity.task_definition_id
     if identity.task_definition_version is not None:
         definition = f"{definition} version {identity.task_definition_version}"
+    conversation = task.context_format == "conversation-v1"
     lines = [
-        "TASK CONTRACT (AUTHORITATIVE)",
+        "SESSION CONTEXT (AUTHORITATIVE)" if conversation else "TASK CONTRACT (AUTHORITATIVE)",
         f"TASK INSTANCE ID: {identity.task_instance_id}",
         f"TASK DEFINITION: {definition}",
         f"SEQUENCE: {sequence}",
@@ -809,20 +832,19 @@ def render_task_context(
                 ),
             ]
         )
-    lines.extend(
-        [
-            f"SEMANTIC: {task.semantic.value}",
-            "SEMANTIC REQUIREMENT:",
-            TASK_SEMANTIC_REQUIREMENTS[task.semantic],
+    requirements = CONVERSATION_SEMANTIC_REQUIREMENTS if conversation else TASK_SEMANTIC_REQUIREMENTS
+    lines.extend([
+        f"SEMANTIC: {task.semantic.value}",
+        "SEMANTIC REQUIREMENT:",
+        requirements[task.semantic],
+    ])
+    if not conversation:
+        lines.extend([
             f"PRIMARY ARTIFACT ROLE: {task.primary_artifact_role or 'not declared'}",
             f"ARTIFACT MEDIA TYPE: {task.artifact_media_type or 'not declared'}",
-            (
-                "ARTIFACT SERIALIZATION VERSION: "
-                f"{task.artifact_serialization_version or 'not declared'}"
-            ),
-            "PRIOR ARTIFACTS:",
-        ]
-    )
+            f"ARTIFACT SERIALIZATION VERSION: {task.artifact_serialization_version or 'not declared'}",
+        ])
+    lines.append("PRIOR WORK:" if conversation else "PRIOR ARTIFACTS:")
     if not task.prior_references:
         lines.append("none")
     for reference in task.prior_references:
@@ -879,6 +901,13 @@ def render_task_context(
                     ),
                 ]
             )
+    if conversation:
+        lines.extend([
+            "PRECEDENCE:",
+            "The current request takes precedence over conflicting memory claims about the objective or prior completion.",
+        ])
+        return "\n".join(lines)
+
     artifact_instruction = (
         "When an artifact is required, make the entire message exactly the "
         "[ARTIFACT_SUBMISSION] line, the artifact content, and the "
@@ -961,6 +990,7 @@ class ExecutionConfig:
     max_rounds: int
     max_cost_usd: float | None
     budget_plan: dict[str, JsonValue] | None = None
+    memory_token_budgets: dict[str, int] | None = None
 
     def __post_init__(self) -> None:
         """Validate reproducibility fields and reject ambiguous controls."""
@@ -994,6 +1024,14 @@ class ExecutionConfig:
         )
         _require_int(self.max_rounds, "execution.max_rounds", minimum=1)
         _require_optional_number(self.max_cost_usd, "execution.max_cost_usd")
+        if self.memory_token_budgets is not None:
+            expected = {"personal_summary", "decision_extraction", "consensus_merge"}
+            if not isinstance(self.memory_token_budgets, dict) or set(self.memory_token_budgets) != expected:
+                raise SchemaValidationError("execution.memory_token_budgets requires all maintenance stages.")
+            if self.budget_plan is not None:
+                raise SchemaValidationError("Formal budgets cannot also declare ordinary memory reserves.")
+            for name, value in self.memory_token_budgets.items():
+                _require_int(value, f"execution.memory_token_budgets.{name}", minimum=0)
         if self.budget_plan is not None:
             if not isinstance(self.budget_plan, dict):
                 raise SchemaValidationError("execution.budget_plan must be an object.")
@@ -1337,10 +1375,10 @@ class RunManifest(JsonRecord):
                 raise SchemaValidationError(
                     f"{field_path} must be a {expected_type.__name__} record."
                 )
-        required_evidence = {"1.7.0": "1.0", "1.8.0": "1.1"}.get(self.schema_version)
+        required_evidence = {"1.7.0": "1.0", "1.8.0": "1.1", "1.9.0": "1.1"}.get(self.schema_version)
         if self.memory.evidence_version != required_evidence:
             raise SchemaValidationError("Memory evidence version disagrees with experiment schema.")
-        if (self.schema_version == "1.8.0" and self.memory.policy_name == "no-persistence"
+        if (self.schema_version in {"1.8.0", "1.9.0"} and self.memory.policy_name == "no-persistence"
                 and (self.memory.policy_version != "1.0" or self.memory.requested_sources)):
             raise SchemaValidationError("No persistence requires version 1.0 and no source files.")
         if self.schema_version not in {
@@ -1351,6 +1389,7 @@ class RunManifest(JsonRecord):
             "1.6.0",
             "1.7.0",
             "1.8.0",
+            "1.9.0",
         } and (
             self.task.expected_artifact_roles
             or self.task.artifact_media_type is not None
@@ -1360,7 +1399,7 @@ class RunManifest(JsonRecord):
                 "Artifact capture task fields require schema version 1.2.0 or later."
             )
         if (
-            self.schema_version not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+            self.schema_version not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
             and self.execution.budget_plan is not None
         ):
             raise SchemaValidationError(
@@ -1368,14 +1407,14 @@ class RunManifest(JsonRecord):
             )
         if (
             self.task.prior_artifact_bindings is not None
-            and self.schema_version not in {"1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+            and self.schema_version not in {"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
         ):
             raise SchemaValidationError(
                 "Resolved prior artifact bindings require schema version 1.5.0 "
                 "or later."
             )
         if (
-            self.schema_version in {"1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+            self.schema_version in {"1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
             and self.run_plan_hash is not None
             and self.task.prior_artifact_bindings is None
         ):
@@ -1383,12 +1422,12 @@ class RunManifest(JsonRecord):
                 "A planned 1.5.0 or later run requires explicit prior artifact "
                 "bindings."
             )
-        if self.task.inputs is not None and self.schema_version not in {"1.6.0", "1.7.0", "1.8.0"}:
+        if self.task.inputs is not None and self.schema_version not in {"1.6.0", "1.7.0", "1.8.0", "1.9.0"}:
             raise SchemaValidationError(
                 "Structured task inputs require schema version 1.6.0 or later."
             )
         if (
-            self.schema_version in {"1.6.0", "1.7.0", "1.8.0"}
+            self.schema_version in {"1.6.0", "1.7.0", "1.8.0", "1.9.0"}
             and self.run_plan_hash is not None
             and self.task.inputs is None
         ):
@@ -1457,17 +1496,31 @@ class EventRecord(JsonRecord):
         _require_supported_schema_version(
             self.schema_version, "event.schema_version"
         )
-        if self.schema_version in {"1.7.0", "1.8.0"}:
+        if self.event_type in {EventType.TASK_ACTION_RECORDED, EventType.EVALUATION_TARGET_SELECTED} and self.schema_version != "1.9.0":
+            raise SchemaValidationError("Cooperative events require schema 1.9.0.")
+        if self.event_type in {EventType.TASK_ACTION_RECORDED, EventType.EVALUATION_TARGET_SELECTED}:
+            if self.payload.get("protocol_version") != "1.0":
+                raise SchemaValidationError("Unsupported cooperative protocol version.")
+            for name, validator in (("artifact_id", _require_uuid), ("sha256", _require_sha256)):
+                if self.payload.get(name) is not None:
+                    validator(self.payload[name], f"event.payload.{name}")
+            if self.event_type is EventType.TASK_ACTION_RECORDED:
+                _require_int(self.payload.get("source_event_index"), "event.payload.source_event_index", minimum=0)
+                if self.payload.get("kind") not in {"discuss", "review", "submit", "reuse", "approve", "withdraw", "invalid"}:
+                    raise SchemaValidationError("Unknown cooperative action.")
+                if self.payload.get("status") not in {"accepted", "rejected"}:
+                    raise SchemaValidationError("Unknown cooperative action status.")
+        if self.schema_version in {"1.7.0", "1.8.0", "1.9.0"}:
             if self.event_type is EventType.MEMORY_OPERATION:
                 validate_memory_payload(self.payload, self.operation_id, self.actor_id,
-                                        evidence_version="1.1" if self.schema_version == "1.8.0" else "1.0")
+                                        evidence_version="1.1" if self.schema_version in {"1.8.0", "1.9.0"} else "1.0")
             elif self.event_type is EventType.MODEL_OPERATION_STARTED:
                 validate_memory_application(self.payload)
         if (
             self.event_type
             in {EventType.ARTIFACT_CAPTURED, EventType.ARTIFACT_CAPTURE_FAILED}
             and self.schema_version
-            not in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+            not in {"1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
         ):
             raise SchemaValidationError(
                 "Artifact events require event schema version 1.2.0 or later."
@@ -1482,7 +1535,7 @@ class EventRecord(JsonRecord):
                 EventType.BUDGET_GATE_REJECTED,
             }
             and self.schema_version
-            not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}
+            not in {"1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}
         ):
             raise SchemaValidationError(
                 "Candidate and budget events require event schema version 1.3.0."
@@ -1667,6 +1720,7 @@ class ArtifactRecord(JsonRecord):
             "1.6.0",
             "1.7.0",
             "1.8.0",
+            "1.9.0",
         }:
             raise SchemaValidationError(
                 "Captured artifact records require schema version 1.2.0 or later."
@@ -1906,7 +1960,7 @@ class RubricDefinition(JsonRecord):
                     "rubric.overall_passing_score falls outside the weighted range."
                 )
         _require_supported_schema_version(self.schema_version, "rubric.schema_version")
-        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}:
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}:
             raise SchemaValidationError("Rubric records require schema version 1.4.0 or later.")
 
     @classmethod
@@ -2041,7 +2095,7 @@ class GraderResult(JsonRecord):
         _require_supported_schema_version(
             self.schema_version, "grader_result.schema_version"
         )
-        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"}:
+        if self.schema_version not in {"1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0"}:
             raise SchemaValidationError(
                 "Grader result records require schema version 1.4.0 or later."
             )
@@ -2273,6 +2327,7 @@ class OutcomeRecord(JsonRecord):
             "1.6.0",
             "1.7.0",
             "1.8.0",
+            "1.9.0",
         }:
             raise SchemaValidationError(
                 "Grader-linked outcomes require schema version 1.4.0 or later."

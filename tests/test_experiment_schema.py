@@ -183,7 +183,7 @@ def test_phase2_schema_remains_readable_without_inventing_phase3_fields(
 
     restored = RunManifest.from_dict(data)
 
-    assert EXPERIMENT_SCHEMA_VERSION == "1.8.0"
+    assert EXPERIMENT_SCHEMA_VERSION == "1.9.0"
     assert SUPPORTED_EXPERIMENT_SCHEMA_VERSIONS == {
         "1.0.0",
         "1.1.0",
@@ -194,6 +194,7 @@ def test_phase2_schema_remains_readable_without_inventing_phase3_fields(
         "1.6.0",
         "1.7.0",
         "1.8.0",
+        "1.9.0",
     }
     assert restored.schema_version == "1.0.0"
     assert restored.run_plan_hash is None

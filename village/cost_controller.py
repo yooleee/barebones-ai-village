@@ -133,6 +133,7 @@ def _compute_cost(
     input_tokens: int,
     output_tokens: int,
     pricing: Pricing,
+    model_rates: dict[str, tuple[float, float]] | None = None,
 ) -> float:
     """
     Compute estimated USD cost for one agent's total token usage.
@@ -141,7 +142,8 @@ def _compute_cost(
         agent_name: Internal name key ("haiku", "gpt4o_mini", "gemini_flash").
         input_tokens: Total input tokens for this agent.
         output_tokens: Total output tokens for this agent.
-        pricing: Pricing dataclass with per-million-token rates.
+        pricing: Pricing dataclass with legacy per-million-token rates.
+        model_rates: Resolved participant rates overriding legacy name defaults.
 
     Returns:
         Estimated cost in USD as a float.
@@ -159,6 +161,7 @@ def _compute_cost(
         "gemini_flash": (pricing.gemini_flash_input,   pricing.gemini_flash_output),
     }
 
+    price_map.update(model_rates or {})
     if agent_name not in price_map:
         raise ValueError(f"No pricing configured for agent '{agent_name}'.")
 
@@ -189,12 +192,23 @@ class CostController:
         agent_names: list[str],
         budget_plan: BudgetPlan | None = None,
     ) -> None:
+        self._memory_limits = (
+            dict(config.cost_controls.memory_token_budgets)
+            if budget_plan is None and config.cost_controls.memory_token_budgets is not None
+            else None
+        )
+        self._operation_tokens: dict[tuple[str | None, str], int] = {}
         self._cap = config.cost_controls.per_agent_token_cap
         self._pricing = config.pricing
+        self._model_rates = {
+            name: config.pricing.rates_for(config.agents[name])
+            for name in agent_names
+            if name in config.agents and config.agents[name].provider
+        }
         self._budget_plan = budget_plan
         # Validate pricing before a session can make an unaccounted provider call.
         for name in agent_names:
-            _compute_cost(name, 0, 0, self._pricing)
+            _compute_cost(name, 0, 0, self._pricing, self._model_rates)
         # Initialize a usage tracker for each agent
         self._usage: dict[str, AgentUsage] = {
             name: AgentUsage(name=name) for name in agent_names
@@ -247,6 +261,23 @@ class CostController:
             )
         )
 
+    def _allocation(self, agent_name: str, purpose: ModelOperationPurpose) -> tuple[tuple[str | None, str], int]:
+        """Resolve an ordinary-run token allocation and its accounting key.
+
+        Args:
+            agent_name: Participant requesting or reporting a call.
+            purpose: Existing operation purpose.
+        Returns:
+            Owner/stage key and limit. Shared merge has no individual owner.
+        Why:
+            Independent stages prevent conversation and earlier maintenance from
+            exhausting later reserves. Tool follow-ups share conversation capacity.
+        """
+        if budget_purpose_for_operation(purpose) is BudgetPurpose.INFERENCE:
+            return (agent_name, "conversation"), self._cap
+        owner = None if purpose is ModelOperationPurpose.CONSENSUS_MERGE else agent_name
+        return (owner, purpose.value), self._memory_limits[purpose.value]
+
     def budget_remaining(
         self,
         agent_name: str,
@@ -269,9 +300,16 @@ class CostController:
 
             The cap is a soft pre-call limit. A successful call may cross it because
             its token usage is not known until the provider returns. Recording that
-            call silences the agent before any later conversation or shutdown call.
+            call stops subsequent work in that allocation. With protected reserves,
+            conversation budget silence still permits independently funded maintenance.
         """
         usage = self.get_usage(agent_name)
+        if self._memory_limits is not None:
+            # Budget silence stops conversation, not independently funded maintenance.
+            if usage.silenced and usage.silence_reason is not SilenceReason.BUDGET:
+                return False
+            key, limit = self._allocation(agent_name, purpose)
+            return self._operation_tokens.get(key, 0) < limit
         if usage.silenced:
             return False
 
@@ -329,11 +367,17 @@ class CostController:
         bucket.input_tokens += input_tokens
         bucket.output_tokens += output_tokens
         bucket.estimated_cost_usd += _compute_cost(
-            agent_name, input_tokens, output_tokens, self._pricing
+            agent_name, input_tokens, output_tokens, self._pricing, self._model_rates
         )
 
         # Check cap after recording — agent may need to be silenced for next turn
-        if self._budget_plan is None and usage.total_tokens >= self._cap:
+        if self._memory_limits is not None:
+            key, limit = self._allocation(agent_name, purpose)
+            self._operation_tokens[key] = self._operation_tokens.get(key, 0) + input_tokens + output_tokens
+            if key[1] == "conversation" and self._operation_tokens[key] >= limit:
+                usage.silenced = True
+                usage.silence_reason = SilenceReason.BUDGET
+        elif self._budget_plan is None and usage.total_tokens >= self._cap:
             usage.silenced = True
             usage.silence_reason = SilenceReason.BUDGET
 
@@ -417,7 +461,7 @@ class CostController:
         """
         self.get_usage(agent_name)
         return _compute_cost(
-            agent_name, input_tokens, output_tokens, self._pricing
+            agent_name, input_tokens, output_tokens, self._pricing, self._model_rates
         )
 
     def get_usage(self, agent_name: str) -> AgentUsage:
@@ -482,7 +526,7 @@ class CostController:
 
         # Compute costs once so the display cannot drift from configured pricing.
         per_agent_cost = {
-            name: _compute_cost(name, usage.input_tokens, usage.output_tokens, self._pricing)
+            name: _compute_cost(name, usage.input_tokens, usage.output_tokens, self._pricing, self._model_rates)
             for name, usage in self._usage.items()
         }
 

@@ -47,6 +47,14 @@ class AgentConfig:
         persona: System prompt segment describing the agent's personality.
         provider: Provider adapter name used to construct the agent.
         enabled: Whether the agent participates in the configured roster.
+        anthropic_thinking_budget: Optional Haiku native thinking-token budget.
+        anthropic_max_output_tokens: Combined thinking and answer-token ceiling.
+        openai_reasoning_effort: Explicit Luna native reasoning level.
+        openai_max_completion_tokens: Luna combined reasoning and visible-output cap.
+        gemini_request_profile: Legacy history, ordinary text-v1, or formal cooperative-text-v1 requests.
+        gemini_thinking_level: Explicit native reasoning level for the comparison profile.
+        gemini_thinking_budget: Explicit 2.5 native token budget, with -1 for dynamic.
+        gemini_max_output_tokens: Combined generation limit, independent of rationale prompts.
 
     Why:
         Grouping per-agent fields into a dataclass (rather than keeping them as a
@@ -64,6 +72,57 @@ class AgentConfig:
     provider: str = ""
     enabled: bool = True
 
+    anthropic_thinking_budget: int | None = None
+    anthropic_max_output_tokens: int = 1024
+
+    openai_reasoning_effort: str | None = None
+    openai_max_completion_tokens: int = 1024
+
+    gemini_request_profile: str = "legacy"
+    gemini_thinking_level: str | None = None
+    gemini_thinking_budget: int | None = None
+    gemini_max_output_tokens: int = 1024
+
+    def __post_init__(self) -> None:
+        """Validate model-specific settings before provider construction.
+
+        Returns:
+            None. Invalid or cross-provider settings raise ConfigError.
+        Why:
+            A comparison must not silently ignore settings or alter legacy defaults.
+        """
+        if self.anthropic_thinking_budget is not None or self.anthropic_max_output_tokens != 1024:
+            if self.provider != "anthropic" or not self.model.startswith("claude-haiku-4-5"):
+                raise ConfigError("Explicit Anthropic settings currently require Claude Haiku 4.5.")
+        if type(self.anthropic_max_output_tokens) is not int or not 1 <= self.anthropic_max_output_tokens <= 64000:
+            raise ConfigError("anthropic_max_output_tokens must be an integer from 1 to 64000.")
+        budget = self.anthropic_thinking_budget
+        if budget is not None and (type(budget) is not int or not 1024 <= budget < self.anthropic_max_output_tokens):
+            raise ConfigError("anthropic_thinking_budget must be at least 1024 and below anthropic_max_output_tokens.")
+        if self.model == "gpt-5.6-luna":
+            if self.provider != "openai" or self.openai_reasoning_effort not in ("none", "low", "medium", "high", "xhigh", "max"):
+                raise ConfigError("Luna requires provider openai and explicit openai_reasoning_effort.")
+        elif self.openai_reasoning_effort is not None or self.openai_max_completion_tokens != 1024:
+            raise ConfigError("Explicit OpenAI generation settings currently require gpt-5.6-luna.")
+        if type(self.openai_max_completion_tokens) is not int or not 1 <= self.openai_max_completion_tokens <= 128000:
+            raise ConfigError("openai_max_completion_tokens must be an integer from 1 to 128000.")
+        if self.gemini_request_profile not in ("legacy", "text-v1", "cooperative-text-v1"):
+            raise ConfigError("Unknown gemini_request_profile.")
+        if self.gemini_request_profile == "legacy":
+            if self.gemini_thinking_level is not None or self.gemini_thinking_budget is not None or self.gemini_max_output_tokens != 1024:
+                raise ConfigError("Explicit Gemini settings require text-v1 or cooperative-text-v1.")
+        else:
+            if self.provider != "google":
+                raise ConfigError("Gemini text profiles require provider google.")
+            if self.model.startswith("gemini-2.5"):
+                budget = self.gemini_thinking_budget
+                if self.gemini_thinking_level is not None or type(budget) is not int or not -1 <= budget <= 24576:
+                    raise ConfigError("Gemini 2.5 requires an explicit thinking budget (-1 for dynamic), not a thinking level.")
+            elif self.gemini_thinking_budget is not None or self.gemini_thinking_level not in ("low", "medium", "high"):
+                raise ConfigError("This profile requires an explicit low/medium/high thinking level.")
+        if type(self.gemini_max_output_tokens) is not int or not 1 <= self.gemini_max_output_tokens <= 65536:
+            raise ConfigError("gemini_max_output_tokens must be an integer from 1 to 65536.")
+
 
 @dataclass
 class CostControls:
@@ -73,7 +132,8 @@ class CostControls:
     Args:
         max_turns_per_session: Number of full rounds before the session ends.
         inter_turn_delay_seconds: Sleep duration between agent turns (rate limit buffer).
-        per_agent_token_cap: Maximum tokens an agent may consume in one session.
+        per_agent_token_cap: Legacy total cap, or conversation cap with memory reserves.
+        memory_token_budgets: Optional independent input/output token limits for maintenance.
         thinking_enabled: Whether to include a [THINKING] block in each agent prompt.
 
     Why:
@@ -91,6 +151,24 @@ class CostControls:
     web_search_enabled: bool = False
     log_phase: str = "default"
     protocol_repair_max_rounds: int = 2
+    memory_token_budgets: dict[str, int] | None = None
+
+    def __post_init__(self) -> None:
+        """Validate opt-in maintenance limits for YAML and direct callers.
+
+        Returns:
+            None, or raises ConfigError for incomplete or invalid allocations.
+        Why:
+            Missing stages must not silently share another stage's reserve.
+        """
+        limits = self.memory_token_budgets
+        if limits is None:
+            return
+        expected = {"personal_summary", "decision_extraction", "consensus_merge"}
+        if not isinstance(limits, dict) or set(limits) != expected:
+            raise ConfigError("cost_controls.memory_token_budgets requires all three maintenance stages.")
+        for name, value in limits.items():
+            _require_int(value, f"cost_controls.memory_token_budgets.{name}", minimum=0)
 
 
 @dataclass
@@ -102,6 +180,7 @@ class Pricing:
         claude_haiku_input / _output: Prices for claude-haiku-4-5.
         gpt4o_mini_input / _output:   Prices for gpt-4o-mini.
         gemini_flash_input / _output: Prices for gemini-2.5-flash.
+        model_rates: Optional provider/model overrides with input/output USD rates.
 
     Why:
         Keeping prices in config (not hardcoded in CostController) means you can
@@ -115,6 +194,30 @@ class Pricing:
     gpt4o_mini_output: float
     gemini_flash_input: float
     gemini_flash_output: float
+    model_rates: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def rates_for(self, agent: AgentConfig) -> tuple[float, float]:
+        """Resolve configured per-million input/output prices for a participant.
+
+        Args:
+            agent: Participant whose provider/model identifies the price entry.
+        Returns:
+            Input and output USD rates. Legacy providers retain their old fields.
+        Why:
+            Runtime accounting and manifest snapshots must use the same rates.
+        """
+        key = f"{agent.provider}/{agent.model}"
+        if key in self.model_rates:
+            rate = self.model_rates[key]
+            return rate["input"], rate["output"]
+        if agent.model in ("gpt-5.6-luna", "gemini-3.6-flash"):
+            raise ConfigError(f"Missing model-specific pricing for {key}.")
+        legacy = {
+            "anthropic": (self.claude_haiku_input, self.claude_haiku_output),
+            "openai": (self.gpt4o_mini_input, self.gpt4o_mini_output),
+            "google": (self.gemini_flash_input, self.gemini_flash_output),
+        }
+        return legacy[agent.provider]
 
 
 @dataclass
@@ -278,6 +381,7 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
         _required(root, "cost_controls", "config"), "cost_controls"
     )
     cost_controls = CostControls(
+        memory_token_budgets=cc_raw.get("memory_token_budgets"),
         max_turns_per_session=_require_int(
             _required(cc_raw, "max_turns_per_session", "cost_controls"),
             "cost_controls.max_turns_per_session",
@@ -354,6 +458,13 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
             minimum=0.0,
         ),
     )
+
+    for key, raw_rate in _require_mapping(p_raw.get("model_rates", {}), "pricing.model_rates").items():
+        rate = _require_mapping(raw_rate, f"pricing.model_rates.{key}")
+        pricing.model_rates[key] = {
+            side: _require_number(_required(rate, side, key), f"pricing.model_rates.{key}.{side}", minimum=0.0)
+            for side in ("input", "output")
+        }
 
     experiment_raw = _require_mapping(
         _required(root, "experiment", "config"), "experiment"
@@ -464,11 +575,30 @@ def load_config(config_path: str | Path = "config.yaml") -> Config:
             persona=_require_string(
                 _required(agent_raw, "persona", agent_path), f"{agent_path}.persona"
             ),
+            anthropic_thinking_budget=agent_raw.get("anthropic_thinking_budget"),
+            anthropic_max_output_tokens=agent_raw.get("anthropic_max_output_tokens", 1024),
+            openai_reasoning_effort=agent_raw.get("openai_reasoning_effort"),
+            openai_max_completion_tokens=agent_raw.get("openai_max_completion_tokens", 1024),
+            gemini_request_profile=agent_raw.get("gemini_request_profile", "legacy"),
+            gemini_thinking_level=agent_raw.get("gemini_thinking_level"),
+            gemini_thinking_budget=agent_raw.get("gemini_thinking_budget"),
+            gemini_max_output_tokens=agent_raw.get("gemini_max_output_tokens", 1024),
             provider=provider,
             enabled=_require_bool(
                 _required(agent_raw, "enabled", agent_path), f"{agent_path}.enabled"
             ),
         )
+
+    for agent in agents.values():
+        if agent.enabled:
+            pricing.rates_for(agent)
+            if agent.model == "gpt-5.6-luna" and cost_controls.web_search_enabled and agent.openai_reasoning_effort != "none":
+                raise ConfigError("Luna reasoning on Chat Completions requires web_search_enabled=false.")
+
+    if cost_controls.web_search_enabled and any(
+        agent.enabled and agent.gemini_request_profile != "legacy" for agent in agents.values()
+    ):
+        raise ConfigError("Gemini comparison profiles require web_search_enabled=false.")
 
     if not any(agent.enabled for agent in agents.values()):
         raise ConfigError("Configuration must enable at least one agent.")

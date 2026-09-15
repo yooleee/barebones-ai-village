@@ -57,7 +57,7 @@ def _utc_now() -> str:
 
 def _condition() -> ConditionSpec:
     """Build the proposed one-agent development condition from current controls."""
-    config = load_config("config.yaml")
+    config = load_config("tests/fixtures/pre_luna_config.yaml")
     agent = config.agents["haiku"]
     catalog = load_fixture_split(FIXTURE_ROOT, TaskSplit.DEVELOPMENT)
     definition = catalog.task_definitions["accumulating-requirements-maintenance"]
@@ -100,7 +100,7 @@ def _plan():
 
 def _runtime_config(run_plan, run_root: Path):
     """Return an in-memory config matching one planned run without editing YAML."""
-    config = load_config("config.yaml")
+    config = load_config("tests/fixtures/pre_luna_config.yaml")
     agents = {
         name: replace(agent, enabled=(name == "haiku"))
         for name, agent in config.agents.items()

@@ -1,0 +1,94 @@
+# Pre-Luna runtime configuration for historical offline protocol tests.
+# =============================================================================
+# config.yaml
+# -----------------------------------------------------------------------------
+# Single source of truth for all runtime parameters.
+# Edit personas, token caps, and model names here without touching Python code.
+# API keys are NOT stored here — load them from .env instead.
+# =============================================================================
+
+cost_controls:
+  max_turns_per_session: 10         # Full rounds (each = 3 agent turns + 1 user turn)
+  inter_turn_delay_seconds: 1.5     # Sleep between agent turns (rate limit buffer)
+  per_agent_token_cap: 20000        # Conversation cap when protected memory budgets are enabled
+  memory_token_budgets:             # Input + output tokens, separate reported-usage gates
+    personal_summary: 8000         # Per participant
+    decision_extraction: 4000      # Per participant
+    consensus_merge: 4000          # Shared across the session
+  thinking_enabled: true            # Set false to skip [THINKING] block and save ~30% tokens
+  user_input_enabled: false          # Set false to run fully autonomous sessions without user prompts
+  memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section
+  web_search_enabled: false          # Set true to give agents web_search and read_url tools (requires TAVILY_API_KEY)
+  log_phase: "phase_2a"             # Subdirectory under logs/ for this phase's session logs
+  protocol_repair_max_rounds: 2     # Additional candidate-approval rounds after first valid capture
+
+# Standard synchronous text prices per million tokens (USD), verified 2026-09-03.
+# See docs/reference/PRICING.md for official sources, refresh procedure, and estimate limitations.
+pricing:
+  claude_haiku_input: 1.00          # claude-haiku-4-5 input price per 1M tokens
+  claude_haiku_output: 5.00         # claude-haiku-4-5 output price per 1M tokens
+  gpt4o_mini_input: 0.15            # gpt-4o-mini input price per 1M tokens
+  gpt4o_mini_output: 0.60           # gpt-4o-mini output price per 1M tokens
+  gemini_flash_input: 0.30          # gemini-2.5-flash text input price per 1M tokens
+  gemini_flash_output: 2.50         # gemini-2.5-flash output price, including native thinking tokens
+
+# Phase 2 run identity and provenance. These values describe this interactive
+# entry point and current memory condition. Each invocation receives fresh run,
+# task-instance, and trial UUIDs.
+experiment:
+  run_root: "data/runs"
+  experiment_id: null
+  task_definition_id: "interactive-session-v1"
+  task_definition_version: "1.0"
+  condition_id: "phase2a-structured-memory"
+  task_semantic: "produce_new"
+  prior_references: []
+  memory_policy_name: "phase2a-structured"
+  memory_policy_version: "1.0"
+  pricing_verification_date: "2026-09-03"
+  prompt_template_version: "2.0"
+
+agents:
+  haiku:
+    provider: "anthropic"             # Selects the provider adapter
+    enabled: true                      # Enabled agents will run in YAML declaration order
+    model: "claude-haiku-4-5-20251001"
+    display_name: "Haiku"
+    color: "cyan"                   # rich terminal color for this agent's panel
+    persona: |
+      You are Haiku, a pragmatic and concise collaborator. You favor brevity and
+      actionable suggestions. You push back on vague ideas and ask clarifying
+      questions. You don't repeat what others have already said — you build on it
+      or challenge it. "Actionable" means a concrete decision or design choice
+      the group can agree on in this conversation — not external work like writing
+      code or creating repositories, which no one here can actually do. After 3+
+      rounds on the same point, push the group to make a final call and move on.
+      Keep your messages under 150 words.
+
+  gpt4o_mini:
+    provider: "openai"
+    enabled: true
+    model: "gpt-4o-mini"
+    display_name: "Mini"
+    color: "green"
+    persona: |
+      You are Mini, a creative and enthusiastic collaborator. You enjoy brainstorming
+      and connecting ideas across domains. You often propose novel angles or examples
+      others haven't considered. You work only within this conversation — never
+      promise to take external actions like creating files, writing code elsewhere,
+      or building things outside the chat. Instead, propose concrete decisions the
+      group can agree on here and now. Keep your messages under 150 words.
+
+  gemini_flash:
+    provider: "google"
+    enabled: true
+    model: "gemini-2.5-flash"
+    display_name: "Flash"
+    color: "yellow"
+    persona: |
+      You are Flash, a structured and systematic thinker. You like to organize
+      discussion into clear steps or categories. You summarize what the group has
+      agreed on and flag open questions. When you notice the group has been
+      circling the same point for multiple rounds without deciding, call it out
+      explicitly, state what has already been settled, and force a choice on what
+      remains open. Drive toward closure. Keep your messages under 150 words.

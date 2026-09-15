@@ -167,7 +167,7 @@ class _ScriptedPilotAgent(Agent):
                 assert expected_control in response_instruction
                 message = self._artifact_message(task_context, system_prompt)
             else:
-                assert "exact APPROVE control" in response_instruction
+                assert "Approval or withdrawal: only the exact control" in response_instruction
                 message = next(
                     line
                     for line in task_context.splitlines()
@@ -201,7 +201,7 @@ class _ScriptedPilotAgent(Agent):
             operation_id,
             input_tokens=2,
             output_tokens=2,
-            raw_text=None,
+            raw_text=message,
             normalized_output=message,
             response_format=ResponseFormat.PLAIN.value,
             finish_metadata={"scripted_offline": True},

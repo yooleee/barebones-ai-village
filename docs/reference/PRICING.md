@@ -5,13 +5,28 @@ million tokens. Pricing is an experimental input, not a permanent constant.
 
 ## Current verification
 
-**Verified:** 2026-09-03
+**Verified:** Legacy entries on 2026-09-03. Luna and Gemini 3.6 Flash on 2026-09-11.
 
 | Configured model | Input | Output | Official source |
 |---|---:|---:|---|
 | `claude-haiku-4-5-20251001` | $1.00 | $5.00 | [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) |
-| `gpt-4o-mini` | $0.15 | $0.60 | [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-4o-mini) |
-| `gemini-2.5-flash` | $0.30 | $2.50 | [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) |
+| `gpt-5.6-luna` | $0.20 | $1.20 | [OpenAI Luna model page](https://developers.openai.com/api/docs/models/gpt-5.6-luna) |
+| `gpt-4o-mini` (legacy) | $0.15 | $0.60 | [OpenAI model page](https://developers.openai.com/api/docs/models/gpt-4o-mini) |
+| `gemini-3.6-flash` (through 2026-12-31) | $0.75 | $3.75 | [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash) |
+| `gemini-2.5-flash` (legacy) | $0.30 | $2.50 | [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) |
+
+Luna uses the explicit `openai/gpt-5.6-luna` entry in `pricing.model_rates`.
+Both the cost controller and manifest resolve this entry through the same function.
+Legacy price fields remain available for historical configurations. Luna completion usage
+already includes reasoning tokens, which are recorded separately when reported and are
+not added again. The manifest's legacy verification date remains 2026-09-03 because the
+other rates have not been rechecked. This page records the later Luna verification.
+
+Gemini 3.6 Flash uses `google/gemini-3.6-flash` in `pricing.model_rates`, with
+promotional standard rates through December 31, 2026. Google currently lists $1.50 input
+and $7.50 output per million tokens starting January 1, 2027. Recheck and update the
+configured rates before running sessions in 2027. This patch does not implement automatic
+price scheduling. Historical manifests retain the prices used when they were created.
 
 Gemini's output rate includes native thinking tokens. The adapter counts both
 `candidates_token_count` and `thoughts_token_count` as output. It counts

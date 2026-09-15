@@ -87,7 +87,7 @@ def test_hash_tree_detects_file_content_without_using_absolute_paths(tmp_path):
 
 def test_run_bundles_stay_outside_legacy_log_tree(tmp_path):
     """Phase 2 events should not be mistaken for historical session JSONL."""
-    config = load_config(PROJECT_ROOT / "config.yaml")
+    config = load_config(PROJECT_ROOT / "tests/fixtures/pre_luna_config.yaml")
     spec = build_run_specs()[0]
     output_root = tmp_path / "study-one"
 
@@ -109,7 +109,7 @@ def accounting_harness(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from scripts import run_phase2_live_validation as runner
 
-    config = load_config(PROJECT_ROOT / "config.yaml")
+    config = load_config(PROJECT_ROOT / "tests/fixtures/pre_luna_config.yaml")
     monkeypatch.setattr(runner, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(runner, "load_config", lambda path: config)
     monkeypatch.setattr(runner, "load_dotenv", lambda path: None)

@@ -257,6 +257,23 @@ class MemoryContextError(RuntimeError):
         self.recipient_id = recipient_id
 
 
+class MemorySourceError(MemoryContextError):
+    """Identify a source failure using only its path and locally authored diagnostics."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        """Build a safe operator diagnostic without including stored memory text.
+
+        Args:
+            path: Memory file being loaded.
+            reason: Locally authored description, never raw exception or source text.
+        Returns:
+            None. The exception message identifies the failing source.
+        Why:
+            Startup can expose this bounded diagnostic while hiding arbitrary errors.
+        """
+        super().__init__(f"{path}: {reason}")
+
+
 @dataclass(frozen=True)
 class MemoryWriteResult:
     """Separate a write outcome from what is known to have reached storage."""
@@ -749,7 +766,7 @@ class NoPersistenceMemoryContext:
     def _check_recorder(recorder: RunBundleRecorder | None) -> None:
         """Prevent this policy from emitting evidence under another policy or older contract."""
         if recorder is not None and (
-            recorder.manifest.schema_version != "1.8.0"
+            recorder.manifest.schema_version not in {"1.8.0", "1.9.0"}
             or recorder.manifest.memory.evidence_version != "1.1"
             or recorder.manifest.memory.policy_name != "no-persistence"
             or recorder.manifest.memory.policy_version != "1.0"
@@ -942,10 +959,12 @@ def _read_memory_file(path: Path) -> dict | None:
                               parse_constant=_invalid_memory_constant)
     except FileNotFoundError:
         return None
+    except json.JSONDecodeError as exc:
+        raise MemorySourceError(path, f"Invalid JSON at line {exc.lineno}, column {exc.colno}.") from exc
     except (OSError, ValueError, UnicodeError) as exc:
-        raise MemoryContextError("Cannot read or parse memory source.") from exc
+        raise MemorySourceError(path, "Cannot read or parse memory source.") from exc
     if not isinstance(value, dict):
-        raise MemoryContextError("Memory source must be a JSON object.")
+        raise MemorySourceError(path, "Memory source must be a JSON object.")
     return value
 
 
