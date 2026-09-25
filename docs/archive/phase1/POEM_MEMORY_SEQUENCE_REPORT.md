@@ -303,6 +303,8 @@ whether memory helps novelty without causing premature closure.
 - Full regression suite after the experiment: 160 passed.
 - `git diff --check`: passed after the harness, artifacts, and report were added.
 
-Artifacts are stored under `logs/validation/poem_memory_sequences/`. The reproducible bounded
-harness is `scripts/run_poem_memory_sequence.py` and should be invoked as a module from the project
-root with the project virtual environment.
+Artifacts are stored under `logs/validation/poem_memory_sequences/`.
+The historical harness is preserved at Git revision
+`3962724e490f3faa6d1f9f14bf5f3bdbc70b39ca:scripts/run_poem_memory_sequence.py`.
+It was retired from the active checkout on 2026-09-21. The recorded experiment and
+its evidence remain unchanged. Historical source does not authorize a new provider run.

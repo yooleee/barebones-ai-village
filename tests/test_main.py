@@ -218,7 +218,7 @@ def test_main_wires_memory_and_cost_to_active_agents(
             main_module, "RunBundleRecorder", return_value=recorder
         ) as mock_recorder,
         patch.object(main_module, "ChatRoom") as mock_chat_room,
-        patch("builtins.input", return_value="Test goal"),
+        patch("builtins.input", side_effect=["Test goal", "/submit", "yes"]),
     ):
         main_module.main()
 
@@ -290,7 +290,7 @@ def test_main_creates_recorder_before_provider_adapters():
         ),
         patch.object(main_module, "CostController"),
         patch.object(main_module, "ChatRoom"),
-        patch("builtins.input", return_value="Test goal"),
+        patch("builtins.input", side_effect=["Test goal", "/submit", "yes"]),
     ):
         main_module.main()
 
@@ -494,7 +494,7 @@ def test_main_stops_unresolved_prior_references_before_provider_construction():
         patch.object(main_module, "show_error") as mock_show_error,
         patch.object(main_module, "RunBundleRecorder") as mock_recorder,
         patch.object(main_module, "build_agents") as mock_build,
-        patch("builtins.input", return_value="Revise the prior artifact."),
+        patch("builtins.input", side_effect=["Revise the prior artifact.", "/submit", "yes"]),
         pytest.raises(SystemExit) as exit_info,
     ):
         main_module.main()
@@ -538,7 +538,7 @@ def test_provider_setup_failure_finalizes_all_shutdown_stages(tmp_path):
             side_effect=RuntimeError("client setup failed"),
         ),
         patch.object(main_module, "show_error"),
-        patch("builtins.input", return_value="Test goal"),
+        patch("builtins.input", side_effect=["Test goal", "/submit", "yes"]),
         pytest.raises(SystemExit) as exit_info,
     ):
         main_module.main()
@@ -672,3 +672,52 @@ def test_unclassified_memory_errors_do_not_expose_exception_text():
     # Unexpected exception text can contain stored content and must stay private.
     message = main_module._memory_startup_message(ValueError('PRIVATE_SENTINEL'))
     assert message == 'Memory startup validation or loading failed.'
+
+
+def test_multiline_goal_preserves_paragraphs_and_previews_before_confirmation(capsys):
+    # A pasted prompt includes blank lines and Markdown, none of which submits it.
+    lines = iter(['First paragraph.', '', '> Quoted requirement.', '/submit'])
+
+    def terminal_input(prompt=''):
+        if prompt.startswith('Start session'):
+            assert 'First paragraph.\n\n> Quoted requirement.' in capsys.readouterr().out
+            return 'yes'
+        return next(lines)
+
+    with patch('builtins.input', side_effect=terminal_input):
+        goal = main_module.read_session_goal()
+    assert goal == 'First paragraph.\n\n> Quoted requirement.'
+
+
+@pytest.mark.parametrize('entries', [
+    ['Partial paste', EOFError()],
+    ['Partial paste', KeyboardInterrupt()],
+    ['Partial paste', '/cancel'],
+    ['Full prompt', '/submit', 'no'],
+    ['Full prompt', '/submit', ''],
+    ['Full prompt', '/submit', EOFError()],
+    ['Full prompt', '/submit', KeyboardInterrupt()],
+    ['', '   ', '/submit', EOFError()],
+])
+def test_cancelled_or_unsubmitted_goal_does_not_start_runtime(tmp_path, entries):
+    # Terminal interruption and declined confirmation must never construct providers
+    # or record a run. Only configuration and external input are substituted.
+    config = load_config('config.yaml')
+    config.experiment.run_root = str(tmp_path / 'runs')
+    with (
+        patch.object(main_module, 'load_dotenv'),
+        patch.object(main_module, 'load_config', return_value=config),
+        patch('builtins.input', side_effect=entries),
+        patch.object(main_module, 'build_agents') as providers,
+    ):
+        main_module.main()
+    providers.assert_not_called()
+    assert not (tmp_path / 'runs').exists()
+
+
+def test_empty_submission_can_be_followed_by_a_complete_goal():
+    # Empty input must not silently substitute and run a default task.
+    with patch('builtins.input', side_effect=[
+        '', ' ', '/submit', 'Actual goal', '/submit', 'yes',
+    ]):
+        assert main_module.read_session_goal() == 'Actual goal'

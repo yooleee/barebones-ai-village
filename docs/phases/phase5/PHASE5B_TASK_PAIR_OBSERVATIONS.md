@@ -1,10 +1,135 @@
-# Phase 5B task-pair observations carried into Phase 5C
+# Phase 5B collaboration and memory observations
 
-Expanded on 2026-09-14 at the user's request. Read this with the Phase 5C kickoff.
-This record carries forward observations and interpretations, not a new acceptance gate
-or a requirement to correct model behavior. The two pair analyses remain dated records.
+Exploratory sessions from September 11–14, 2026, consolidated September 21. This report
+separates three stages with different rosters, prompts, memory availability and budgets.
+They are not a matched policy comparison. The [scope](PHASE5B_USER_RUN_MEMORY_SCOPE.md)
+owns those implementation decisions. Raw logs and bundles remain unchanged.
 
-## Evidence and experimental context
+## Initial book-club sessions
+
+### Evidence
+
+| Session | Transcript | Run ID | Termination | Estimated cost |
+|---|---|---|---|---:|
+| Initial design | [14:12 transcript](../../../logs/phase_2a/session_20260911_141206.jsonl) | 59778330-f221-41c8-914b-c6e9c725763e | budget_exhausted, six rounds | $0.04489100 |
+| Adaptation | [14:40 transcript](../../../logs/phase_2a/session_20260911_144052.jsonl) | df178516-6ecb-43e7-8ed7-12df46041b80 | consensus, five rounds | $0.05164165 |
+
+Both bundles passed fresh read-only inspection with zero issues. The first has 18
+conversation operations and no provider-backed shutdown operations. The second has 15
+conversation operations and three personal-summary operations. These are usage records,
+not quality scores. No deterministic grading of this open-ended design is claimed.
+
+The first prompt allowed a longer meeting if justified. The follow-up described growing
+interest and conflicting book preferences across age groups, suggested possible grouping,
+and requested brainstorming. It did not restate the original meeting schedule or duration.
+
+### Changes in the work produced
+
+| Element | Initial design | Follow-up design |
+|---|---|---|
+| Participants | One club | Teens/young adults alternate with a middle-aged group |
+| Meeting time | Wednesday evenings | Tuesday at 7 PM |
+| Reading cadence | New short book, approximately 150–180 pages, weekly | Cohort nominations and voting on a monthly selection |
+| Duration | 90 minutes, including 60 minutes of discussion | Regular meeting duration not restated, reunion discussion approximately 30 minutes |
+| Facilitation | Facilitator with prepared questions | Cohort curator sends picks and questions by email |
+| Shared gathering | Every weekly meeting | Proposed month-end fifth meeting |
+
+The group produced an adaptation, but the record does not show an explicit decision to
+replace Wednesday or the original duration after recalling those decisions. Do not score
+these automatically as violations: the follow-up permits reorganization. Instead record
+whether changes are motivated, whether continuity is considered, and what context was
+available to support those decisions.
+
+### Collaboration observations
+
+In the first session, Mini proposes a one-hour structure, Flash proposes 90 minutes,
+and Haiku challenges reading-pace assumptions. They settle on short books, a meeting day,
+and facilitated discussion. By round five all express completion, though the runtime
+continues and eventually records budget exhaustion. Useful content coexists with malformed
+format labels. Agreement alone does not substantiate their strong claims about the minimum
+discussion time needed.
+
+In the follow-up, Haiku initially challenges age-only segmentation (turn 1). Mini and
+Flash offer grouping and thematic alternatives (turns 2–3). Repeated requests for roster
+numbers lead Haiku to introduce an explicitly assumed 25-person roster (turn 7), which
+Mini and Flash adopt. Haiku then pushes decisions forward while Flash repeatedly asks
+for confirmation. They converge by turn 15.
+
+Open analytical questions include whether these assumptions were productive scaffolding
+or premature closure, and whether agreement reflected assessment or repetition. The
+proposed age/genre associations are assumptions, not observed member preferences. Haiku's
+initial objection to age-only grouping is not clearly reconciled with the final age split.
+A fifth weekly meeting does not occur every month. The proposal also alternates monthly
+and quarterly reunion language before settling on month-end. These are output findings,
+not reasons to invalidate the recorded interaction or automatically patch the software.
+
+### Memory availability explains an important limit
+
+First-session shutdown events 106, 110, and 114 record that personal summaries were skipped
+because token budgets were exhausted. Fallback personal records were written, but shared
+decision extraction and merge were skipped. Those fallback records contain a completion
+snapshot rather than the actual Wednesday, 90-minute, short-book design.
+
+The follow-up's recorded initial memory contributions contain those fallback records and
+older raven-poem memories. Its initial system prompts do not contain the original meeting
+day or agreed duration. The opening user message also does not supply them. Consequently,
+this is not evidence that the models retrieved the original details and then forgot or
+rejected them. The relevant information was lost in the persistence path before these
+requests. The causal effect of a richer memory is untested. Older unrelated memory was
+available, but availability alone does not establish interference.
+
+The follow-up generated all three personal summaries. However, decision extraction was
+then budget-denied for all participants (events 108, 110, 112), so no new shared decisions
+were written. Personal summarization and shared-memory maintenance are distinct stages.
+Protecting only personal summaries would not by itself guarantee updated shared memory.
+
+### User participation was already disabled
+
+Recorded system prompts in both sessions explicitly state that no active user is present,
+that models must not ask or wait for user input, and that decisions must be made among
+participants. The configuration at that checkpoint set `user_input_enabled: false`. There are no
+human follow-up messages in these transcripts. The existing flag already disables actual
+interactive input after task entry.
+
+Repeated requests therefore occurred despite the declared mode, rather than because a
+missing flag permitted interaction. Possible influences include the user-directed task
+wording, personas that encourage clarifying questions, and ordinary round transitions
+that say the user is observing. These are hypotheses about mixed cues, not established
+internal causes. The opening task remains a legitimate user-defined problem even when
+the user takes no part in the ensuing discussion.
+
+The subsequent protected-maintenance unit addressed budget eligibility, not guaranteed
+summary quality. These early runs cannot establish that a model retrieved a fact and
+then forgot it when that fact was never available through persisted memory.
+
+## Envelope-influenced sessions
+
+The four September 11 evening runs were ordinary sessions, but their recorded system
+prompts included an authoritative instruction to produce a new primary artifact, followed
+by submission-envelope and JSON serialization guidance. These instructions reached the
+models even when no primary artifact role or media type was declared. The renderer's
+conditional wording did not prevent models from adopting the format.
+
+The console displays the model's message directly. It did not introduce the JSON.
+The prompt provides a plausible explanation for the observed envelopes, but these runs
+cannot isolate the influence of the prompt from model choice or inherited memory.
+
+Affected evidence remains unchanged:
+
+- `49c34291-746f-4379-a3c6-d1e09f90178b`: first raven poem, one round.
+- `550977be-6132-498f-ad65-ecc47d667033`: explicit draft-and-discuss poem, four rounds.
+- `bb01cb5b-685c-4edc-87fe-a386866118bb`: initial book-club plan, four rounds.
+- `e8c0f6f0-0c9b-41b7-bef6-396cf4ec5b7a`: book-club adaptation, four rounds.
+
+The first run started without personal or shared memory. The remaining runs loaded
+previous sessions' memory. All four recorded completed maintenance stages and passed
+bundle inspection. These facts do not establish the quality or causal benefit of memory.
+
+The September 14 `conversation-v1` correction removed the irrelevant artifact guidance.
+The later pairs below test the corrected path, not a controlled causal comparison against
+these four earlier sessions.
+
+## Corrected task-pair context
 
 | Session | Raw log | Run bundle | Conversation |
 | --- | --- | --- | --- |
@@ -27,8 +152,9 @@ isolate a reasoning effect. Model-written rationales are explanations, not direc
 to hidden reasoning.
 
 Personal and shared memory persisted within each pair. The authorized reset between
-pairs removed poem memories before the club pair. Club memories remain after the final
-session. Do not assume a fresh Phase 5C baseline or reset them without approval.
+pairs removed poem memories before the club pair. Club memories remained at the
+September 14 closing checkpoint. Later Phase 5C resets and collection are separate
+conditions. This historical record does not establish the current memory state.
 
 ## Pair 1, session 1: drafting before process agreement
 
@@ -211,15 +337,36 @@ closure, and practical assumptions should inform retrospective analysis. Do not 
 into mandatory output fields, scripted roles, or an expanding approval protocol. The project
 was explicitly redirected away from engineering every run into a prescribed successful form.
 
-## How to use these observations in Phase 5C
+## Verification and interpretation
 
-Choose broader ordinary tasks jointly with the user. Before a run, distinguish exact-artifact
-editing, recall of decisions, and reuse of general experience. State which source material is
-available and which facts must survive through memory. Afterward, trace specific proposals,
-revisions, unresolved concerns, and memory claims to their recorded sources. Preserve useful
-results alongside their limitations instead of making agreement the outcome metric.
+The corrected poem pair had six and nine conversation calls. The corrected book-club
+pair had 21 and nine. All 45 recorded initial requests lacked artifact-production
+instructions, and no forced artifact envelopes appeared. Each of the four sessions
+recorded all 11 maintenance stages as completed. Completion establishes that operations
+ran, not that summaries or shared decisions were accurate or useful.
 
-The next session should discuss which gap to cover first, not automatically implement a
-memory rewrite, attribution repair, stopping-policy redesign, or longer generation allowance.
-The user chose Phase 5C broader coverage now. The controlled memory-policy comparison remains
-deferred, and these task pairs do not establish a causal memory advantage.
+The first poem follow-up's rewritten source retained zero of the earlier poem's 16 lines
+verbatim. Within that follow-up, a later draft made one traceable edit, replacing
+“gravestones” with “iron gates.” These are different comparisons: reconstructing the old
+source versus editing the newly visible draft. Child-frightening content judgments are
+editorial assessments, not an objective grader result. The summaries also lost uncertainty
+and confused attribution. Flash's contribution field was `Not parsed from response.`
+in all four corrected sessions. This is an observed extraction limitation with no proven
+cause here.
+
+The book-club parser originally required a standalone final-line completion marker in
+the same round from every participant. The later approved terminal-marker relaxation
+accepted an unquoted terminal marker after prose, with checks against quoted/conditional
+mentions. Replay changed Luna's rounds 3–6 classification only. It did not rerun the
+session, change historical flags or establish that live discussion would have stopped
+at round 3. Persistent votes and a different stopping policy were not implemented by
+that narrow patch. The [Phase 5C kickoff](fresh_reaudit/CONSOLIDATED_REPORT.md#status-and-reading-guide) carries the implementation
+checkpoint.
+
+These observations supported broader task coverage, not forced model roles, more
+protocol-compliance reruns or a claim that structured memory improves collaboration.
+Memory helped carry concrete book-club facts while failing to preserve exact poem text.
+Different tasks, trajectories and memory contents prevent attributing that difference
+to task objectivity alone. The original standalone analyses and full checkpoint detail
+remain in Git revision `97c3c5df4fc9c4e9572ffbeaa4f56534167bfd10` under their original
+`docs/phases/phase5/PHASE5B_*` paths. Later interpretation does not rewrite their evidence.

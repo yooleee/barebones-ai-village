@@ -2,64 +2,37 @@
 
 Start with the [project README](../README.md), [roadmap](ROADMAP.md), and
 [Phase 5 research realignment](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md).
-Phases 3 and 4 are complete. Phase 5A is concluded under a revised boundary, with its former
-live gate preserved as failed. Phase 5B exploratory work is closing. Phase 5C broader task coverage is next,
-with controlled memory comparisons still deferred. Shared project instructions remain in [AGENTS.md](../AGENTS.md).
+Phase 5C's standalone and six cross-task blocks have been collected and discussed.
+These are observations of the existing constrained environment, not proof of memory benefit
+or collaboration superiority. The next proposed architecture prioritizes participant
+control of activity and memory. Shared instructions remain in [AGENTS.md](../AGENTS.md).
 
 ## Current guidance
 
-- [Expanded task-pair observations](phases/phase5/PHASE5B_TASK_PAIR_OBSERVATIONS.md): required Phase 5C carryover with detailed sequences, memory evidence, and interpretation limits.
+- [Accepted proposed direction](../updated_proposed_direction.md): participant autonomy,
+  independent activity, participant-operated memory and model-authored working principles.
+  Detailed architecture remains to be scoped after cleanup.
+- [Roadmap](ROADMAP.md): implemented foundation, historical phases and next decisions.
 
-- [Phase 5C kickoff](phases/phase5/PHASE5C_KICKOFF.md): reading order, unresolved questions, and the first scope proposal.
+### Phase 5C findings and historical contracts
 
-- [5B Pair 2 book-club analysis](phases/phase5/PHASE5B_PAIR2_BOOK_CLUB_ANALYSIS.md): completion-marker repetition, collaborative revision, and the two-pair checkpoint.
-- [5B Pair 1 poem analysis](phases/phase5/PHASE5B_PAIR1_POEM_ANALYSIS.md): visible collaboration, source-text loss, and memory-summary inaccuracies after the context correction.
+- [Consolidated research report](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md): original
+  observations, standalone/cross-task results, disagreements, limitations and evidence routes.
+  Its sealed first-pass assessment and criterion ledger are supporting historical evidence.
+- [Original task coverage scope](phases/phase5/PHASE5C_TASK_COVERAGE_SCOPE.md): historical
+  field-notes prompts, information boundaries and retrospective criteria.
+- [Repeatability protocol](phases/phase5/PHASE5C_REPEATABILITY_PROTOCOL.md): historical
+  A/B prompts, conditions, budgets and execution contracts, not future architecture requirements.
 
-- [5B ordinary-context correction](phases/phase5/PHASE5B_ORDINARY_CONTEXT_CORRECTION.md): remove artifact instructions from new ordinary runs while preserving historical and formal contracts.
+### Completed Phase 5A and 5B
 
-- [5B common memory reset](phases/phase5/PHASE5B_MEMORY_RESET.md): user-approved empty baseline and safe JSON startup diagnostics.
+- [Cooperative protocol](phases/phase5/PHASE5A_COOPERATIVE_PROTOCOL_SCOPE.md): optional formal action/evidence contract, implemented request repairs and limitations.
+- [Phase 5A live results](phases/phase5/PHASE5A_LIVE_INTEGRATION_REPORT.md): dated conditions, consumed bounds, failures, provenance and the future file-tool sandbox requirement.
+- [Acceptance realignment](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md): the decision to proceed with research while preserving the failed formal gate.
+- [Phase 5B conditions](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md): research scope, budget/roster/context changes and historical verification limits.
+- [Phase 5B observations](phases/phase5/PHASE5B_TASK_PAIR_OBSERVATIONS.md): initial book-club runs, envelope-influenced sessions and corrected task pairs. Required research carryover for Phase 5C.
 
-- [5B Haiku native reasoning](phases/phase5/PHASE5B_HAIKU_REASONING.md): all active participants now request native reasoning.
-
-- [5B Flash 3.6 replacement](phases/phase5/PHASE5B_FLASH36_REPLACEMENT.md): fresh personal memory, ordinary text requests, and promotional pricing.
-
-- [5B Luna replacement scope](phases/phase5/PHASE5B_LUNA_REPLACEMENT_SCOPE.md): implemented replacement with fresh personal memory, native reasoning, and offline verification.
-
-- [5B protected memory-budget proposal](phases/phase5/PHASE5B_MEMORY_BUDGET_SCOPE.md): implemented ordinary-run reserves: 8,000 summary tokens per participant, 4,000 extraction tokens per participant, and 4,000 shared-merge tokens.
-
-- [5B book-club analysis](phases/phase5/PHASE5B_BOOK_CLUB_ANALYSIS.md): changes across two existing sessions, missing persisted detail, and repeated questions despite disabled user input.
-
-- [Phase 5A acceptance realignment](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md): revised boundary, preserved failures, and the distinction between behavior and infrastructure defects.
-- [Phase 5B user-run memory scope](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md): start with existing policies, jointly designed tasks, user launches, and analysis afterward.
-
-The following Phase 5A documents retain the history of the earlier formal protocol work.
-Their open-gate statements describe the former acceptance boundary, superseded above.
-
-- [Addressed-turn live result](phases/phase5/PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md): correct final artifact, failed approval, and a documented per-participant-cap enforcement mismatch.
-- [Addressed-turn live plan](phases/phase5/PHASE5A_ADDRESSED_TURN_LIVE_PLAN.md): preserved bounds for the consumed request-layout validation attempt.
-
-- [Focused approval-failure review](phases/phase5/PHASE5A_APPROVAL_FAILURE_REVIEW.md): final prefix isolated, transcript-imitation evidence, and the implemented, offline-verified request-boundary patch.
-- [Clarified-request live result](phases/phase5/PHASE5A_CLARIFIED_LIVE_REPORT.md): exact draft and correction passed, full-roster approval still failed.
-- [Clarified-request live plan](phases/phase5/PHASE5A_CLARIFIED_LIVE_PLAN.md): preserved bounds for the consumed clarified-request attempt.
-- [5A request-clarity proposal](phases/phase5/PHASE5A_REQUEST_CLARITY_SCOPE.md): implemented request-state clarifications and the separate explicit-draft task variant.
-- [Roster-flexibility review agenda](phases/phase5/PHASE5_ROSTER_ARCHITECTURE_REVIEW.md): dedicated architecture session deferred separately from the bounded Luna replacement.
-- [Supplemental live result](phases/phase5/PHASE5A_SUPPLEMENT_LIVE_REPORT.md): correct final schedule, valid evidence, and failed cooperative gate.
-- [Supplemental live plan](phases/phase5/PHASE5A_SUPPLEMENT_LIVE_PLAN.md): preserved bounds for the consumed $0.60 supplemental attempt.
-- [Luna migration proposal](phases/phase5/PHASE5A_LUNA_MIGRATION_PROPOSAL.md): Terra adapter assessment, opt-in design, and unverified live questions.
-- [Supplemental review/revision scope](phases/phase5/PHASE5A_REVIEW_REVISION_SCOPE.md): approved schedule-repair exercise, implemented offline.
-- [Control repair proposal](phases/phase5/PHASE5A_CONTROL_REPAIR_PROPOSAL.md): offline replay findings, implemented participant-specific feedback, and deferred response-format review.
-- [Paired Phase 5A live results](phases/phase5/PHASE5A_PAIRED_LIVE_REPORT.md): six successful task grades, no empty responses, and incomplete cooperative gates in both configurations.
-- [Paired Phase 5A live plan](phases/phase5/PHASE5A_PAIRED_LIVE_PLAN.md): preserved bounds for two approved and consumed attempts.
-
-- [Gemini live check result](phases/phase5/PHASE5A_GEMINI_LIVE_CHECK_REPORT.md): six 3.8 Flash responses, no empties or malformed controls, and limits on what the probe establishes.
-- [Gemini live check plan](phases/phase5/PHASE5A_GEMINI_LIVE_CHECK_PLAN.md): preserved bounds for the consumed six-request probe.
-
-- [Gemini compatibility audit](phases/phase5/PHASE5A_GEMINI_COMPATIBILITY_AUDIT.md): migration findings and the implemented opt-in text request profile. The isolated live probe passed, while full cooperative integration remains open.
-
-- [Phase 5A live integration report](phases/phase5/PHASE5A_LIVE_INTEGRATION_REPORT.md): sandbox failure, completed recovery with three passing tasks and incomplete cooperative coverage, and the future file-tool sandbox requirement.
-- [Phase 5A live integration plan](phases/phase5/PHASE5A_LIVE_INTEGRATION_PLAN.md): preserved bounds for two consumed, separately approved attempts.
-
-- [Phase 5A cooperative protocol](phases/phase5/PHASE5A_COOPERATIVE_PROTOCOL_SCOPE.md): approved decisions, implemented action and evaluation contracts, and offline verification.
+### Project references
 
 - [Roadmap](ROADMAP.md): canonical direction, phase boundaries and current next steps.
 - [Phase 4 memory-policy scope](phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md): accepted contract,
@@ -69,11 +42,10 @@ Their open-gate statements describe the former acceptance boundary, superseded a
 - [Pricing provenance](reference/PRICING.md): dated sources for configured cost estimates.
   Its verification date is historical and moving the file does not refresh prices.
 
-## Next-session handoff
+## Phase entry point
 
-- [Phase 5 kickoff](phases/phase5/PHASE5_KICKOFF.md): reading order and phase constraints.
-  Current reading order and user-run workflow. New runtime changes and later units require
-  separate reviewed implementation scopes.
+- [Phase 5 overview](phases/phase5/PHASE5_KICKOFF.md): completed 5A/B boundaries and pointers
+  to current Phase 5C guidance. New work requires its own reviewed scope.
 
 ## Phase 3 protocol and accepted baseline
 

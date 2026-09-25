@@ -1,10 +1,30 @@
 # AI Village Roadmap
 
+## Direction update after Phase 5C
+
+The [accepted proposed direction](../updated_proposed_direction.md) supersedes the old
+immediate-next-action and simple-memory-first sequencing below. After documentation
+cleanup, define participant autonomy, build the smallest environment for independent
+participation and participant-controlled memory, verify it offline, observe bounded
+behavior, and then compare conditions. Model-authored working principles are part of
+that proposed capability boundary, not an implemented feature or prescribed personality.
+
+Existing phase descriptions retain the foundation and historical evidence. Advanced
+retrieval/consolidation components are not all prerequisites for this minimal next unit.
+Phase numbering and detailed interfaces remain open for architecture scoping. The
+[Phase 5C report](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md) preserves the completed
+studies and later interpretations without treating old collection rules as future requirements.
+
+
 **Status:** Living roadmap
 
-**Current phase:** Phase 5B exploratory checkpoint closing. Phase 5C broader task coverage
-is next, by user direction on 2026-09-14. Read the [Phase 5C kickoff](phases/phase5/PHASE5C_KICKOFF.md).
-The controlled memory-policy comparison remains deferred, not completed.
+**Current position:** Phase 5C collected 18 matched standalone and 36 cross-task sessions.
+The [consolidated report](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md) distinguishes
+original audit findings, later collection and subsequent conversation assessments. The
+accepted next direction prioritizes autonomy and participant-controlled memory after
+cleanup. It does not claim that historical studies established causal memory benefit,
+collaboration superiority or a controlled memory-policy comparison. Saved review records
+and consumed approvals retain their original meanings.
 [Phase 5A is concluded under a revised acceptance boundary](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md).
 Its formal live approval gate failed and is explicitly retired as a prerequisite for memory
 research, not relabeled as passed. The latest run also exposed a formal budget-plan mismatch.
@@ -615,24 +635,24 @@ reuse, and invalidation when candidates change. No protocol removal or parser re
 implied. Formal controls are optional task-specific capabilities, not universal measures of
 collaboration. More compliance reruns or an action-metadata redesign are not prerequisites.
 
-The [budget-plan mismatch](phases/phase5/PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md) remains a separate
+The [budget-plan mismatch](phases/phase5/PHASE5A_LIVE_INTEGRATION_REPORT.md#addressed-turn-attempt) remains a separate
 infrastructure issue. Verify actual limits before promising them in a study. Existing logs can
 be analyzed without resolving model-format failures. Retain the lightweight configured roster.
 The [roster-flexibility architecture review](phases/phase5/PHASE5_ROSTER_ARCHITECTURE_REVIEW.md)
 remains deferred without blocking memory preparation. The user subsequently selected
-[Luna replacement](phases/phase5/PHASE5B_LUNA_REPLACEMENT_SCOPE.md) as a bounded roster
-change. The active runtime now uses Luna with fresh personal memory. This transition
+[Luna replacement](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#luna-migration) as a bounded roster
+change. Luna began with a fresh personal-memory identity. This transition
 changes the roster and must be declared when comparing later sessions with Mini sessions.
-The subsequent [Flash 3.6 replacement](phases/phase5/PHASE5B_FLASH36_REPLACEMENT.md) also
-starts a fresh personal-memory identity. Current ordinary runs use Haiku, Luna, and
-Gemini 3.6 Flash, with [native reasoning configured for all three](phases/phase5/PHASE5B_HAIKU_REASONING.md).
+The subsequent [Flash 3.6 replacement](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#flash-36-replacement) also
+began with a fresh personal-memory identity. Current ordinary runs use Haiku, Luna, and
+Gemini 3.6 Flash, with [native reasoning configured for all three](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#haiku-native-reasoning).
 These changes are experimental factors when analyzing later sessions. The user subsequently
-[reset all active memories](phases/phase5/PHASE5B_MEMORY_RESET.md) so the updated roster
-begins its next session with no personal or shared memory.
+[reset all active memories](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#common-memory-reset-and-startup-diagnostics) on September 11. This established an empty persisted-memory checkpoint, not a permanent
+claim about the state of later runs.
 
 #### Phase 5B: Simple memory baselines through user-run tasks
 
-The [September 14 two-pair checkpoint](phases/phase5/PHASE5B_PAIR2_BOOK_CLUB_ANALYSIS.md)
+The [September 14 two-pair checkpoint](phases/phase5/PHASE5B_TASK_PAIR_OBSERVATIONS.md#pair-2-session-1-actual-negotiation-followed-by-stopping-overhead)
 records completed exploratory poem and book-club pairs after the ordinary-context correction.
 A controlled memory-policy comparison remains outstanding. Completion-marker placement
 and same-round voting produced substantial repetition in one run, with no stopping-policy
@@ -640,7 +660,7 @@ redesign approved. A narrow terminal-marker recognition change is implemented at
 checkpoint. Historical votes and runs remain unchanged.
 
 Follow the [initial scope](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md).
-The [ordinary-context correction](phases/phase5/PHASE5B_ORDINARY_CONTEXT_CORRECTION.md)
+The [ordinary-context correction](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#ordinary-context-correction)
 removes leftover artifact-production instructions from new ordinary sessions. Record
 this prompt change when comparing subsequent runs with the September 11 sessions.
 Begin with existing `no-persistence` and `phase2a-structured` policies. Inspect ordinary-run
@@ -669,6 +689,63 @@ four-policy smoke sequence blocks the first checkpoint. Broader comparisons rema
 scoped in Phase 6.
 
 #### Phase 5C: Cooperative task coverage
+
+The [baseline audit](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md) covers three
+matched repetitions of each task, with the original lower-budget A sequence and
+incomplete-prompt evidence kept separate. It finds consistent broad criterion coverage,
+real design revisions, memory fidelity problems and completion overhead. It does not
+establish a causal memory benefit. Such a benefit is not a Phase 5C acceptance requirement.
+
+The [repeatability protocol](phases/phase5/PHASE5C_REPEATABILITY_PROTOCOL.md) now includes
+both A→B and B→A, three repetitions each. All six blocks are collected. The next step
+is human review of the final pair, then comparative analysis. The six exposure blocks
+alternated, retained memory within each block, and support comparing each task after prior exposure with its
+standalone baseline. Source changes for scheduling are disclosed through a new version,
+with task and model conditions preserved. Review each completed block before another.
+AB-R1 completed all six sessions on 2026-09-21 at an estimated $0.6202051. A1–A3
+and B1 ended by consensus. B2/B3 ended by token-budget exhaustion, with maintenance
+completed. All six bundles passed integrity checks and no provider failure was recorded.
+Cross-task retrieval and snapshot lineage were verified. Task-quality assessment remains
+separate. See the [block review](../logs/studies/phase5c-cross-task-v2/AB-R1/index.html)
+and [operational checks](../logs/studies/phase5c-cross-task-v2/AB-R1/operational-verification.json).
+BA-R1 also completed all six sessions on 2026-09-21 at an estimated $0.5485651,
+with consensus in every session. All six bundles passed integrity checks, no provider
+failure was recorded, and the B→A memory lineage and snapshots were verified. Prior
+AB-R1 evidence remains unchanged. See the [BA-R1 review](../logs/studies/phase5c-cross-task-v2/BA-R1/index.html)
+and [operational checks](../logs/studies/phase5c-cross-task-v2/BA-R1/operational-verification.json).
+AB-R2 completed all six sessions on 2026-09-21 at an estimated $0.55004795,
+with consensus in every session and no recorded provider failures. All six bundles passed
+integrity checks. Verification covered 312 retrieved memory references, 24 persisted memory
+records, 24 snapshot files, and preservation of 1,289 prior evidence files. See the
+[AB-R2 review](../logs/studies/phase5c-cross-task-v2/AB-R2/index.html) and
+[operational checks](../logs/studies/phase5c-cross-task-v2/AB-R2/operational-verification.json).
+BA-R2 completed all six sessions on 2026-09-21 at an estimated $0.40922655,
+with consensus in every session and no recorded provider failures. All six bundles passed
+integrity checks. Verification covered 204 retrieved memory references, 24 persisted memory
+records, 24 snapshot files, and preservation of 1,389 prior evidence files. See the
+[BA-R2 review](../logs/studies/phase5c-cross-task-v2/BA-R2/index.html) and
+[operational checks](../logs/studies/phase5c-cross-task-v2/BA-R2/operational-verification.json).
+AB-R3 and BA-R3 completed on 2026-09-21 at estimated costs of $0.60074555 and
+$0.7137812. Each had five consensus terminations and one token-budget termination
+(AB-R3 B1 and BA-R3 B2). Maintenance completed in all sessions, all 12 bundles passed
+integrity checks, and no provider failures were recorded. The checks verified 672
+retrieved references and 48 persisted memory records across the pair. The final
+preservation check matched all 1,590 prior evidence files. See the
+[AB-R3 review](../logs/studies/phase5c-cross-task-v2/AB-R3/index.html),
+[AB-R3 checks](../logs/studies/phase5c-cross-task-v2/AB-R3/operational-verification.json),
+[BA-R3 review](../logs/studies/phase5c-cross-task-v2/BA-R3/index.html), and
+[BA-R3 checks](../logs/studies/phase5c-cross-task-v2/BA-R3/operational-verification.json).
+The user explicitly authorized continuation between these final blocks after operational
+checks, replacing that one intermediate review pause. The
+[continuation record](../logs/studies/phase5c-cross-task-v2/AB-R3/continuation-authorization.json)
+distinguishes that authorization from a human content review of AB-R3. Collection is
+paused after BA-R3 for review. No further provider runs are scheduled.
+Content analysis is deferred until collection finishes. Its focus is how participants use
+external memory, emphasizing changes and newly observed phenomena against the established
+standalone patterns. Prompt ablations are outside this collection scope.
+These operational results do not grade the task content or establish a task-order effect.
+The frozen protocol and ledgers own exact conditions and collection status. Earlier pending-status statements in dated reports
+are historical, not the current research boundary.
 
 Extend jointly designed user-run tasks with delayed recall, handoffs,
 retained decisions, rejected or superseded options, and unresolved disagreements. Make those facts
@@ -997,23 +1074,18 @@ maker's conclusion.
 
 ## 13. Immediate next action
 
-Start with the [book-club analysis](phases/phase5/PHASE5B_BOOK_CLUB_ANALYSIS.md) of two existing
-user-run sessions. Under the [5B scope](phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md), next
-The [protected memory-budget unit](phases/phase5/PHASE5B_MEMORY_BUDGET_SCOPE.md) is implemented
-with 8,000 summary tokens per participant, 4,000 extraction tokens per participant, and
-4,000 merge tokens per session, separate from conversation. Consistent no-input framing
-remains a separate proposed change. Allocations may evolve between
-runs based on analysis, without silently changing during a run. Ordinary-run readiness and joint task design precede a new comparison. The user
-launches the sessions. Analyze saved results afterward. Existing no-persistence and structured
-memory are enough to start preparation. Resolve concrete configuration, isolation, and budget
-issues before a planned comparison, without treating behavioral failures as software defects.
+Complete the approved Phase 5C documentation cleanup, then define the participant
+autonomy boundary described in [the accepted proposal](../updated_proposed_direction.md).
+Scope what participants can observe, communicate, wait for, retain, retrieve, revise and
+discard, including their own working principles. Distinguish waiting, completion and
+unavailability. Preserve ownership, spending controls, attributable events and historical
+evidence while reconsidering compulsory speaking order, summaries and prescribed roles.
 
-The [Phase 5A boundary revision](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md) retires the
-former live approval prerequisite. Historical failures and strict formal contracts remain intact.
-No new runtime change, provider run, commit, push, or external report is authorized here.
-Phase 4's accepted foundation remains in `b5c7499`, with evidence in the
-[acceptance audit](phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md). Use the
-[documentation index](README.md) for current guidance and historical records.
+Architecture implementation, provider runs, memory resets and new study approvals remain
+separate decisions. The original study plans cannot authorize collection against a changed
+working tree. A future experiment needs a freshly reviewed condition and baseline.
+The common-evaluation and single-model comparison questions remain important, but follow
+minimum capability implementation, offline verification and initial bounded observation.
 
 ### Post-certification stabilization checkpoint (2026-09-08)
 

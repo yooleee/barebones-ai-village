@@ -52,9 +52,9 @@ causal memory benefit. Questions about premature consensus and unsupported assum
 remain appropriate subjects for analysis. Generated thinking fields are not verified
 accounts of hidden reasoning.
 
-The [paired attempts](PHASE5A_PAIRED_LIVE_REPORT.md),
-[clarified attempt](PHASE5A_CLARIFIED_LIVE_REPORT.md), and
-[addressed-turn attempt](PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md) retain their original
+The [paired attempts](PHASE5A_LIVE_INTEGRATION_REPORT.md#paired-gemini-attempts),
+[clarified attempt](PHASE5A_LIVE_INTEGRATION_REPORT.md#clarified-request-attempt), and
+[addressed-turn attempt](PHASE5A_LIVE_INTEGRATION_REPORT.md#addressed-turn-attempt) retain their original
 outcomes. Correct schedules coexisted with failed approval. No results, raw bundles,
 fixtures, or historical acceptance claims are rewritten by this realignment.
 
@@ -73,12 +73,15 @@ again, resolve the intended budget contract and verify it. Ordinary mode is not 
 broken by this formal-path finding, but its actual limits must be checked before promising
 them in a study. Analysis of existing runs can proceed now.
 
-## What follows
+## Subsequent direction
 
-Use the [Phase 5B scope](PHASE5B_USER_RUN_MEMORY_SCOPE.md) for incremental memory work.
-Do not commission more protocol-compliance reruns or an action-metadata redesign as a
-prerequisite. Preserve existing code and optional formal capabilities. A future task may
-justify revisiting them through a separate scope. Roster flexibility and Luna remain
-separate, deferred architecture work. Initial live tasks are run by the user, not by the
-coding assistant or an automated batch. This decision does not authorize commits, pushes,
-external reports, provider runs, or implementation of Phase 5B.
+Phase 5B proceeded with user-run exploratory memory tasks, then Phase 5C broadened task
+coverage. The [5B scope](PHASE5B_USER_RUN_MEMORY_SCOPE.md) records those conditions and
+implementation changes. The bounded Luna migration was subsequently implemented,
+while the wider roster-flexibility design remained separate. These later changes do
+not alter this September 11 acceptance decision or the failed formal gate.
+
+Optional formal capabilities remain available. A future task may justify revisiting
+them through a separate scope. Protocol-compliance reruns and action-metadata redesign
+are not prerequisites for ordinary collaboration research. New work and paid collection
+still require their own reviewed scope and approval.

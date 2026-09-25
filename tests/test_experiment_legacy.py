@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -37,32 +38,12 @@ from main import _build_run_manifest
 from monitor.detectors.structural import run_all
 from monitor.loader import TurnEntry, load_session
 from monitor.run_offline import build_session_meta, process_session
+from tests.historical_logs import historical_log_paths
 from village.config import load_config
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LOG_ROOT = REPO_ROOT / "logs"
-# These four collections are the immutable pre-Phase-2 corpus. New validation
-# JSONL files must not silently become historical fixtures merely because they
-# share the top-level logs directory.
-HISTORICAL_LOGS = sorted(
-    [
-        *[path for path in (LOG_ROOT / "phase_1").glob("*.jsonl")],
-        *[path for path in (LOG_ROOT / "phase_2a").glob("*.jsonl")],
-        *[
-            path
-            for path in (LOG_ROOT / "validation" / "poem_replication").glob(
-                "run_*/*.jsonl"
-            )
-        ],
-        *[
-            path
-            for path in (
-                LOG_ROOT / "validation" / "poem_memory_sequences" / "session_logs"
-            ).glob("experiment_*/run_*/*.jsonl")
-        ],
-    ]
-)
+HISTORICAL_LOGS = historical_log_paths(REPO_ROOT)
 
 
 def _utc_now() -> str:
@@ -499,3 +480,29 @@ def test_bundle_loader_rejects_cross_run_event_identity(tmp_path):
 
     with pytest.raises(SchemaValidationError, match="event run_id"):
         load_compatible_run(recorder.bundle_path)
+
+
+@pytest.mark.parametrize("include_replications, expected_count", [(False, 15), (True, 27)])
+def test_historical_corpus_ignores_new_local_runs(tmp_path, include_replications, expected_count):
+    # Copy the real frozen corpus, then simulate later logs in every old discovery
+    # directory. Invalid extra content makes accidental inclusion fail loudly.
+    for source in historical_log_paths(REPO_ROOT):
+        destination = tmp_path / source.relative_to(REPO_ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+    before = historical_log_paths(tmp_path, include_replications=include_replications)
+    assert len(before) == expected_count
+    expected = [run_all(load_session(path), path.stem, detected_at="fixed") for path in before]
+
+    for directory in (
+        "logs/phase_1", "logs/phase_2a",
+        "logs/validation/poem_replication/run_99",
+        "logs/validation/poem_memory_sequences/session_logs/experiment_Z/run_99",
+    ):
+        extra = tmp_path / directory / "session_20990101_000000.jsonl"
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("unrelated local output, not a calibration fixture", encoding="utf-8")
+
+    after = historical_log_paths(tmp_path, include_replications=include_replications)
+    assert after == before
+    assert [run_all(load_session(path), path.stem, detected_at="fixed") for path in after] == expected

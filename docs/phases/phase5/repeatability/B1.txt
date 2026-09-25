@@ -1,0 +1,9 @@
+Work together to design a free, open-source reference tool that compares dual-use export-control entries across the US, EU, and Australia side by side. This is a conceptual software-design exercise using fictional samples, not real legal rules. A small volunteer team currently compares entries by hand. Propose a practical ingestion workflow, common representation, and comparison view that preserves original wording, notes, and source references rather than treating similar text as proof of equivalent rules.
+
+Use these fictional source samples to make the format problem concrete:
+US sample: {"id":"US-DEMO-1","heading":"Demo instruments","items":[{"label":"a","text":"Instrument Alpha"},{"label":"b","text":"Instrument Beta"}],"note":"See linked explanatory note N1."}
+EU sample: a table row with columns Code = EU-DEMO-A; Description = Instruments Alpha and Beta; Note reference = N1.
+Australian sample: numbered prose, "AU-DEMO-I. Instruments Alpha and Beta. See explanatory note N1."
+For all three samples, N1 reads: "Standalone replacement parts are outside this demo entry."
+
+These invented labels and formats do not describe actual government entries. Keep each source identifiable, including its attached note. The team has not established whether entries can be matched one to one across sources. Explain your choices and unresolved assumptions. Choose your own collaborative approach. No implementation, browsing, or external actions are requested.

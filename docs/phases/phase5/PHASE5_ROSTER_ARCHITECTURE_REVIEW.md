@@ -2,7 +2,8 @@
 
 Status: dedicated review session requested by the user on 2026-09-11. This is an
 agenda for a separately reviewed unit, not an implementation specification or a paid
-experiment approval. Defer the Luna-specific opt-in patch to this broader assessment.
+experiment approval. The later bounded Luna/Flash replacements and provider/model price
+resolution were implemented during Phase 5B. This broader assessment remains deferred.
 
 ## Purpose and placement
 
@@ -13,12 +14,11 @@ Preserve lightweight raw-API orchestration and avoid building a generic framewor
 before concrete needs justify it.
 
 Reserve a full architecture-review session within Phase 5, before broad roster-by-memory
-comparisons. Prioritize diagnosis and disposition of the Phase 5A gate first, as the user clarified
-after the supplemental run. This architecture review is separate from 5A closure.
-Do not renumber Phase 5B or 5C or assume 5A is complete. Any resulting implementation
-should be scoped as its own unit with explicit prerequisites and acceptance checks.
-The [Luna assessment](PHASE5A_LUNA_MIGRATION_PROPOSAL.md) is input to this review,
-not the predetermined architecture or the sole model family it should support.
+comparisons. The [Phase 5A realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md) retired formal
+gate completion as a research prerequisite. The [Luna decision history](PHASE5B_USER_RUN_MEMORY_SCOPE.md#luna-migration)
+distinguishes the original opt-in proposal from the implemented bounded migration.
+That migration is evidence for this review, not its predetermined architecture or the
+sole model family it should support. Scope any resulting implementation separately.
 
 ## Questions to resolve from source evidence
 

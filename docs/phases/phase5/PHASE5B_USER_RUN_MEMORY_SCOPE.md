@@ -1,143 +1,235 @@
-# Phase 5B: User-run collaboration and simple memory baselines
+# Phase 5B collaboration and memory conditions
 
-Status: Phase 5B retrospective analysis started on 2026-09-11 using the two existing
-user-run book-club sessions. See the [first analysis](PHASE5B_BOOK_CLUB_ANALYSIS.md). The subsequent protected-budget unit is implemented as recorded below. No new memory
-policy, launcher, analysis tool, or provider run is authorized by this scope. Phase 5A's revised boundary is recorded in the
-[acceptance realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md).
+Phase 5B ran exploratory user-led tasks on September 11–14, 2026 after the
+[Phase 5A realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md). This document records its
+research conditions and implementation decisions. [Task-pair observations](PHASE5B_TASK_PAIR_OBSERVATIONS.md)
+contains the findings. Current commands and settings belong in the
+[README](../../../README.md) and configuration, with dated prices in
+[pricing provenance](../../reference/PRICING.md). September 11 defaults and empty-memory
+checkpoints below are historical states, not claims about today's memory or roster.
 
-## Objective and workflow
+## Research objective and workflow
 
-Study how available prior information affects models working together on ordinary shared
-tasks. The group can choose its approach, disagree, revise, or stop without reaching a
-unified answer. Do not prescribe discussion/submission/review/approval stages or assign
-exclusive stakeholder roles. Existing personas remain tendencies with equal permissions.
+Study how available prior information affects different models working together on
+shared tasks. They may disagree, revise or stop without a unified answer. Personas are
+tendencies rather than exclusive stakeholder roles. The user and assistant designed
+tasks, the user launched sessions, and analysis followed saved conversations. Initial
+user-run collection was a phase choice, not a permanent prohibition on separately
+approved automation. Phase 5C subsequently broadened task coverage and operator support.
 
-1. The user and coding assistant design a task and identify the research question.
-2. Before a planned comparison, record task wording, memory condition, permitted context,
-   roster, budgets, and the intended extent of user participation.
-3. The user launches the village, currently `python main.py`, and supplies the task.
-4. The runtime saves the conversation and supporting run evidence. Preserve incomplete
-   and unsuccessful sessions as well as apparently successful ones.
-5. After the session ends, the user and assistant analyze the work and interaction.
-   Analysis does not send corrective feedback into the completed session.
+Task wording, permitted context, roster/personas, budgets, initial memory and extent of
+user participation define the condition. Revised prompts are new task versions.
+Exploratory tasks and rosters may vary. Attribution to memory requires explicit controls
+or matched conditions rather than treating different trajectories as interchangeable.
+A follow-up must be assessed against its own preceding decisions, not an assumed common
+answer across conditions. Pasting earlier work into a no-persistence follow-up changes
+that condition and must be declared.
 
-User control of launch is distinct from participation during discussion. User messages
-are allowed, but must be retained and considered when comparing conditions. A controlled
-comparison may agree on observation after the opening prompt. This is not imposed on all
-exploratory sessions. If findings motivate revised wording, record that as a new task
-version rather than silently pool the runs as identical conditions.
+The initial available policies were `no-persistence` 1.0 and `phase2a-structured` 1.0.
+No persistence retains within-session context while excluding prior-session memory.
+Structured memory uses the existing personal/shared retrieval, access and maintenance
+rules. It does not represent every episodic or semantic design. Transcript and free-form
+summary policies remained later units. No new policy was needed for these exploratory
+observations, which did not establish a controlled policy comparison.
 
-## Smallest useful first unit
+Analysis separates task quality, collaboration, runtime termination and evidence
+integrity. Record visible uptake, challenge, disagreement, repetition, lost constraints,
+invented memories and irrelevant carryover. More agreement, turns or memory references
+are not inherently better. Generated rationales are not faithful hidden reasoning.
+Broad questions can precede a run without turning retrospective observations into
+predeclared metrics. Memory representation, access and placement are separate factors,
+and policy costs include maintenance.
 
-Begin with the two implemented Phase 4 policies:
+Before new collection, verify the actual operator can isolate the declared memory state,
+recover task/roster/usage evidence and enforce promised limits. Preserve existing memory
+unless its reset is specifically approved. The early ordinary CLI had no documented
+memory-root flag, so the initial scope required checking isolation rather than inventing
+one. Use current operator documentation for later capabilities. Incomplete runs remain
+evidence. Analysis does not modify completed sessions or feed back into their monitoring.
 
-| Condition | Existing implementation | Interpretation |
-|---|---|---|
-| No persistence | `no-persistence`, version `1.0` | Within-session conversation remains available, prior-session memory does not. |
-| Current structured memory | `phase2a-structured`, version `1.0` | Existing personal/shared retrieval and maintenance, including its actual access and cost behavior. |
+## Protected maintenance budgets
 
-These are initial conditions, not a claim that the current structured policy represents
-all episodic or semantic memory designs. Do not implement all four proposed memory
-alternatives before the first useful study. Recent transcript and free-form summary
-remain later incremental units, each with its own implementation scope and verification.
-Roster migration, vector search, learned retrieval, model judges, and automated batches
-are outside this initial unit.
+The first two book-club runs exposed maintenance starvation: conversation consumed the
+old common allowance, preventing useful persistence. The first lacked provider summaries.
+The second completed summaries but could not perform shared extraction. Successful
+conversation therefore did not guarantee later availability of its decisions.
 
-The user has already run a book-club design followed by adaptation to a new constraint.
-Analyze those saved sessions first. They are retrospective observations, not a matched
-policy comparison. A future jointly designed pair could use the same general shape. Both conditions receive the same initial task and follow-up
-wording. The structured condition may retain the first session through its declared
-policy. The no-persistence condition starts the follow-up without that memory. Do not
-paste the old transcript or final plan into one condition accidentally. If such context
-is deliberately provided, declare it as an additional condition. This is an example for
-joint task design, not a finalized experiment or mandatory successful interaction chain.
-The two initial conversations may reach different decisions. Analysis must compare each
-follow-up against its own recorded earlier decisions, not assume identical prior outputs.
+The implemented ordinary-run allocation separates conversation, personal summary per
+participant, decision extraction per participant and one shared consensus merge. The
+September 11 starting values retained 20,000 conversation tokens per participant and
+added 8,000 summary, 4,000 extraction and 4,000 shared-merge tokens. Three participants
+therefore had 60,000 conversation plus 40,000 maintenance tokens available. This is a
+historical starting allocation, not an automatic allocator or permanent research budget.
 
-A community-garden task is not intrinsically unsuitable. Predetermined model roles and
-scripted stages change the question being studied and are excluded initially. Task choice
-should support meaningful joint work, not maximize the chance of a clean formal artifact.
+`cost_controls.memory_token_budgets` requires all three nonnegative integer fields when
+enabled. Zero disables that stage's provider calls. Omitting the mapping preserves the
+legacy all-purpose participant cap. With reserves enabled, the participant cap covers
+ordinary conversation and tool follow-ups. Summary/extraction reserves belong to their
+participant and cannot consume another participant's share or another stage's reserve.
+Conversation-budget silence permits funded maintenance. Provider-error silence still
+blocks calls and has a distinct skip reason. No-persistence skips maintenance rather
+than spending a reserve merely because it exists.
 
-## Readiness before the first planned comparison
+These are pre-call reported input-plus-output usage gates. A call can cross its gate,
+including the first eligible call. They do not strictly bound billing. The initial 4,000
+summary idea was too small for observed calls: Haiku used 4,803 input/332 output, Mini
+4,267/150 and Flash 4,546/438. The selected 8,000 reserve allowed headroom. Changing
+allocations later is a declared condition change. Equal tokens across models are not
+equal costs or equal effective reasoning. Reserves increase possible spend even if a
+particular session uses less.
 
-Inspect the ordinary entry point and prepare a small, concrete operator procedure before
-changing software. `main.py:main` loads `config.yaml` and asks for a goal.
-`main.py:run_session` supports an explicit memory root programmatically, but the ordinary
-launcher has no documented command-line memory-root selector. Do not invent flags or
-silently reuse accumulated personal memory for a fresh comparison. Preserve existing
-user memory. If safe selection/isolation requires a small launcher change, propose that
-separately and obtain implementation acknowledgment first.
+Formal plans take precedence and use their own purpose budgets, ignoring ordinary-run
+reserves. This did not fix the [formal per-participant-cap discrepancy](PHASE5A_LIVE_INTEGRATION_REPORT.md#usage-and-the-plan-enforcement-mismatch).
+The optional additive `execution.memory_token_budgets` manifest field records effective
+ordinary limits. Existing owner/purpose/usage events support reconstructing stage costs.
+Old manifests remain readable. Cost-controller eligibility, chat-room stage order and
+recording responsibilities stayed separate, without a new budget framework.
 
-Check these essentials in the actual user-run path:
+## Luna migration
 
-- Policy, initial memory state, task text, roster/personas, user messages, and usage are
-  recoverable from saved evidence or a small local companion record.
-- The selected policy reads and writes only the intended state. A fresh condition does
-  not inherit unrelated sessions. Related sessions retain only the declared prior exposure.
-- Budget and stop behavior matches the limits stated to the user. The known formal-path
-  cap mismatch stays tracked separately and must not be described as enforced.
-- The user can locate the JSONL transcript and corresponding run bundle after finishing,
-  including a partial or budget-terminated run. No new export format is required merely
-  to make qualitative analysis convenient.
+The original Phase 5A assessment proposed an opt-in Mini-to-Luna compatibility probe,
+initially preserving the default roster and a 1,024-token ceiling. It was a proposal,
+not an executed comparison or proof of superiority. Its sequencing was superseded when
+the user selected a bounded Phase 5B replacement after acceptance realignment. The full
+proposal remains at Git revision `97c3c5df4fc9c4e9572ffbeaa4f56534167bfd10`, path
+`docs/phases/phase5/PHASE5A_LUNA_MIGRATION_PROPOSAL.md`. Broader roster-flexibility design
+and a Responses migration were not completed by this model-specific change.
 
-`village/memory.py` owns policy behavior. `village/agent.py` prepares provider requests.
-`village/chat_room.py` manages conversation and lifecycle. `experiment/` records and
-inspects evidence. Offline analysis consumes saved evidence without influencing routing
-or altering the original monitor result. Reuse these responsibilities rather than add a
-new orchestration framework or a mandatory analysis service.
+The implemented participant was `luna` / `gpt-5.6-luna`, using Chat Completions with
+explicit low reasoning and a 4,096-token combined completion cap through
+`max_completion_tokens`. This was a provisional adequate budget, not the model maximum
+or an equivalence claim with other families. Existing Mini requests remained compatible.
+Tools-enabled Luna reasoning configurations were rejected before calls in this unit.
+No dependency upgrade, stronger fallback or automatic mode substitution was introduced.
 
-## Analysis after the session
+One shared provider/model price resolver supplied runtime accounting and manifest price
+snapshots, preventing Luna from silently inheriting Mini's legacy rates. Nullable reported
+reasoning-token details supplement aggregate completion usage without double charging.
+Configuration, generation evidence and actual request controls had to agree across
+conversation, summary, extraction and merge.
 
-Keep task outcome, collaboration observations, runtime termination, and evidence integrity
-separate. Start with human-readable analysis referencing exact turns. A structured table
-may be produced afterward as derived analysis, never as a replacement for raw records.
+The user rejected personal-memory inheritance. Luna received a fresh identity and no
+copied Mini personal history. Initially Haiku/Flash and shared memory were retained,
+so this was asymmetric history rather than a matched model comparison. The later common
+reset below superseded that retention decision. Historical operator tests use pinned
+pre-Luna configuration and reject an unexpected new roster instead of silently changing
+a historical condition.
 
-Before running, agree on broad questions, such as whether the proposal is useful and
-respects the user's constraints, whether contributions change later proposals, and
-whether prior decisions are retained, challenged appropriately, forgotten, or invented.
-Afterward, also record unexpected behavior without forcing it into predefined categories.
-An exploratory finding is not a predeclared metric or a causal result.
+## Flash 3.6 replacement
 
-Potential observations include proposals adopted or rejected, reasoned challenges,
-repetition, premature consensus, unresolved disagreement, remembered constraints,
-contradictions, and irrelevant carryover. More agreement, more turns, or more references
-to memory are not inherently better. Agreement does not establish correctness. A model's
-rationale is generated text, not access to its internal reasoning.
+On September 11 the ordinary roster gained `gemini_36_flash` with fresh personal memory,
+explicit low native thinking and a 4,096-token output ceiling including thinking.
+Shared history was initially retained, then superseded by the common reset. The
+`text-v1` request profile appends an addressed user turn without formal action guidance.
+It remains distinct from `cooperative-text-v1`, used in the historical formal comparison.
+The ordinary profile's initial supported boundary had tools disabled.
 
-For memory comparisons, keep task wording, model roster/personas, within-session context,
-participation policy, and relevant allowances comparable or document differences. Record
-memory representation separately from access/placement. Include memory-maintenance usage
-in policy cost. Different representation and placement together support a comparison of
-whole configurations, not a representation-only claim. A single pair is exploratory.
-Trial counts and repeated-study claims require a later agreed design. Phase 6 remains
-the place for a more deliberate comparison study, not the first opportunity to inspect
-memory-related behavior.
+Request preparation and generation settings apply consistently across conversation and
+maintenance. Reported output including native reasoning is charged once. Prices were a
+dated promotional snapshot, not evergreen pricing. Model-specific request compatibility
+was tested offline, without establishing general tool support or guaranteed output
+adequacy.
 
-## Acceptance and sequence
+## Haiku native reasoning
 
-5B begins with analysis of the existing book-club sessions. Readiness and joint task
-design precede any new user-run comparison, with analysis before deciding what to add. No new policy is required to reach that first
-checkpoint. Later transcript and summary policies are added only through reviewed units.
+The September 11 implementation sends `thinking={type: enabled, budget_tokens: 1024}` and `max_tokens=4096`
+for conversation, personal summaries, decision extraction, shared merge, and tool follow-up
+requests. The completion ceiling includes thinking and answer tokens. These settings are
+recorded in each new manifest. Aggregate provider output usage is charged once.
+Native thinking blocks are excluded from answer parsing. Existing prompted rationales
+remain separate and should not be interpreted as faithful hidden reasoning.
 
-A unit is usable when the user can select the declared condition, run the agreed task,
-find attributable evidence, and analyze the result, including failure, without silently
-changing memory access or budgets. Policy implementation checks cover ownership,
-persistence, retrieval, reset, malformed state, and cost accounting as applicable.
-These test infrastructure behavior. Live runs need not produce unanimity, a formal
-artifact, or the full 5A action cycle to count as observations.
+`anthropic_thinking_budget` and `anthropic_max_output_tokens` are explicit configuration
+fields. Invalid budgets fail validation before clients are constructed. Absent settings
+preserve the legacy 1,024-token request without native thinking. Explicit settings in this
+unit are scoped to Haiku 4.5. Existing personal memory, other participants, and session
+conversation/maintenance allowances are unchanged.
 
-Decisions still to settle with the user before the first planned comparison: exact task
-pair, participation during discussion, fresh versus deliberately seeded memory, practical
-run limits, and any minimal launcher change revealed by readiness inspection. Do not
-turn these decisions into a large collection harness. No provider calls, fixed batch,
-policy implementation, commit, push, or external report is authorized by this scope.
+Anthropic extended thinking rejects assistant prefill. When a native-thinking request
+would end in another participant's assistant message, the adapter appends a short user
+turn addressing Haiku. The shared transcript is not mutated. For initial model calls, measurement, recording, and
+sending use the same history preparation. Tool follow-ups preserve the provider's complete
+assistant content, including thinking blocks and signatures, when returning tool results.
+Their recorded history still uses the pre-existing normalized tool representation, so it
+does not preserve every provider content block. The independent reviewer identified this
+limitation. The studied ordinary sessions had tools disabled. Full tool-context recording
+was not added by this reasoning patch.
 
-## Protected maintenance follow-up
+The [Anthropic budget guidance](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
+requires at least 1,024 thinking tokens and a larger completion cap. The
+[thinking guide](https://platform.claude.com/docs/en/about-claude/models/extended-thinking-models)
+explains the assistant-prefill restriction. Checked on 2026-09-11.
 
-The user accepted scoping protected memory budgets and emphasized that allocations should
-evolve with tasks, models, and observed stage requirements. The
-[budget proposal](PHASE5B_MEMORY_BUDGET_SCOPE.md) separates conversation, personal summaries,
-decision extraction, and shared merge using existing operation purposes. The user selected a retained 20,000-token conversation allowance per participant,
-8,000 for personal summaries and 4,000 for decision extraction per participant, and
-4,000 for shared merge per session. These are adjustable starting values. The protected
-budget configuration is implemented. No live validation was run. This is not an automatic adaptive allocator.
+This is a low-budget starting configuration, not an equivalence claim across providers.
+Luna remains on low reasoning and Flash 3.6 remains on low thinking. Their provider
+settings do not promise identical reasoning effort or token use.
+
+## Common memory reset and startup diagnostics
+
+The user authorized a complete active personal/shared reset on September 11 after the
+roster/reasoning changes. Haiku, Mini, old Flash and shared files were removed. No Luna
+or new Flash personal files existed. Startup checks confirmed missing personal/shared
+state at that checkpoint. This was an empty persisted-memory baseline, not equal model
+knowledge or personas. It is not a claim that active memory remains empty today.
+Historical logs and bundles were preserved. No recovered memory was installed.
+
+The preceding startup failure came from an unterminated Haiku JSON summary at line 14,
+with SHA-256 `f1405126634260b805cf35959e0654660e7971e5a2f3d84b89cb43b0bed0b4d5`.
+Its modification cause was unknown. A complete earlier summary existed in recorded
+context, but restoration became unnecessary after the requested reset.
+`village/memory.py` distinguishes source-read and JSON errors. Startup diagnostics report
+path and line/column without exposing content. Unexpected errors retain a generic message.
+Tests preserved source bytes and prevented provider construction on startup failure.
+
+## Ordinary context correction
+
+`TaskContract.context_format` is an additive optional manifest field. New ordinary
+sessions explicitly use `conversation-v1`. Missing or null values preserve the historical
+renderer. This distinction is necessary because saved manifests validate the hash of the
+rendered context. Changing historical rendering would invalidate existing evidence.
+
+`main.py` selects the new format when no formal run plan is supplied.
+`experiment/schema.py` renders the current request and its relationship to prior work
+without artifact-production, submission-envelope, or JSON-output instructions. Declared
+prior content still requires exact references and matching hashes. Current-request
+precedence over conflicting memory remains explicit.
+
+A conversation format cannot be combined with declared artifact roles, serialization,
+structured task inputs, or bound artifact contracts. Formal task plans continue to use
+the original renderer, capture rules, and candidate approvals. A historical artifact-test
+fixture now selects that formal format explicitly when adding its artifact contract.
+
+The console renderer, raw-response recording, completion rule, personas, and memory
+policies are unchanged. No forced minimum number of rounds or agreement behavior was
+introduced. Existing memories are preserved and may still contain earlier artifact cues.
+Removing our instruction does not guarantee that models never choose JSON themselves.
+
+This September 14 correction followed four ordinary sessions whose prompts wrongly
+included artifact/envelope instructions. Their separate evidence and confounds are in
+[the observations](PHASE5B_TASK_PAIR_OBSERVATIONS.md#envelope-influenced-sessions).
+Model-chosen JSON is still valid discussion content. The correction removes an irrelevant
+instruction, not expressive freedom or an unwanted research outcome.
+
+## Historical verification and remaining limits
+
+The maintenance, Luna, Flash, Haiku, reset and context-correction units used focused
+SDK-mocked runtime/recording checks. Full-suite checkpoints reported respectively
+786, 798, 808, 818, 820 and 829 passes, each with three historical-log discovery failures
+caused by later local sessions entering the old calibration/count corpus. The Luna full
+run preceded five final invalid-configuration cases, which passed separately. These
+counts describe those checkpoints, not current verification. The discovery failures
+were repaired separately on September 21 using an explicit historical corpus, preserving
+all logs rather than changing detector expectations.
+
+Independent reviews checked protected-stage eligibility, no-persistence skips, additive
+manifest recording and accounting, model-specific request controls and initial history
+preparation. Haiku review explicitly rejected a broader tool-history equality claim:
+provider follow-ups preserve thinking/signature blocks, but normalized recorded history
+omits some of them. Tools were disabled in these ordinary studies. Successful offline
+checks did not establish live compatibility at each patch checkpoint. Later user runs
+supply bounded live observations, not comprehensive validation.
+
+Phase 5B concluded with exploratory evidence and deferred the controlled structured-versus-
+no-persistence comparison. Phase 5C broadened tasks. Future access, roster or policy work
+requires a declared research condition and scoped implementation rather than treating
+these historical settings as universal requirements.

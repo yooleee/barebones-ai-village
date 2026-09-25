@@ -1937,6 +1937,10 @@ class GeminiAgent(Agent):
             metadata["finish_reason"] = getattr(reason, "value", reason)
             usage = response.usage_metadata
             metadata["thoughts_token_count"] = getattr(usage, "thoughts_token_count", None)
+            # Preserve missing usage separately from accounting's legacy zero fallback.
+            metadata["usage_metadata_present"] = usage is not None
+            metadata["reported_prompt_tokens"] = getattr(usage, "prompt_token_count", None)
+            metadata["reported_candidate_tokens"] = getattr(usage, "candidates_token_count", None)
         return metadata
 
     def generate(

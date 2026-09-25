@@ -17,8 +17,9 @@ experience affect task results and collaboration across related or distinct goal
 > for cooperative memory comparisons. See [ROADMAP.md](docs/ROADMAP.md) for the phased plan.
 > Earlier reconciliation, schema, handoff, and Step documents remain historical design records.
 
-**Phases 3 and 4 are complete. Phase 5B exploratory work is closing, and Phase 5C task coverage is next.**
-See the [Phase 5C kickoff](docs/phases/phase5/PHASE5C_KICKOFF.md). A controlled memory-policy
+**Phases 3 and 4 are complete. Phase 5C's first exploratory task-coverage unit has been evaluated.**
+See the [Phase 5C status audit](docs/phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md#later-all-repeat-interpretation-and-research-direction) for findings,
+the remaining comparison preparation, and the open phase-closure decision. A controlled memory-policy
 comparison remains deferred, with no claim of a demonstrated memory advantage.
 The user and assistant design ordinary collaborative tasks together. The user runs the village
 through `python main.py`, and saved sessions are analyzed afterward. Models retain different
@@ -28,12 +29,12 @@ is not required for a session to provide research observations.
 The [Phase 5A acceptance revision](docs/phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md) concludes
 that phase under a changed boundary. Its formal live approval failures remain recorded failures,
 not successful gates. Existing strict artifact controls remain available for tasks that need them.
-The [latest formal run](docs/phases/phase5/PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md) also exposed an
+The [latest formal run](docs/phases/phase5/PHASE5A_LIVE_INTEGRATION_REPORT.md#addressed-turn-attempt) also exposed an
 unenforced per-participant cap in formal budget mode. That infrastructure issue remains separate
 from model behavior and must not be described as a guaranteed limit.
 
 The [Phase 5B scope](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md) starts with the implemented
-no-persistence and structured-memory policies. The [first analysis](docs/phases/phase5/PHASE5B_BOOK_CLUB_ANALYSIS.md) examines the two existing
+no-persistence and structured-memory policies. The [first analysis](docs/phases/phase5/PHASE5B_TASK_PAIR_OBSERVATIONS.md#initial-book-club-sessions) examines the two existing
 book-club sessions before ordinary-run readiness and new task design. No new runtime behavior, policy, or provider run is authorized by these documents.
 
 The [certification report](docs/phases/phase3/PHASE3_CERTIFICATION_REPORT.md)
@@ -86,39 +87,41 @@ Three agents participate in a round-robin conversation, each backed by a differe
 | **Flash** | Gemini 3.6 Flash (Google) | Structured, systematic, summarizes and drives toward decisions |
 
 On 2026-09-11, all active personal and shared memory files were cleared at the user's
-request after the roster and reasoning changes. The next session starts from a common
-empty-memory baseline. Historical logs and run bundles remain available for analysis.
+request after the roster and reasoning changes. That checkpoint supplied an empty-memory
+baseline. Subsequent sessions and resets are recorded separately, so it does not describe
+the current memory state. Historical logs and bundles remain available for analysis.
 Malformed JSON memory now reports its file path and line/column at startup without
-printing the memory contents. See the [reset checkpoint](docs/phases/phase5/PHASE5B_MEMORY_RESET.md).
+printing the memory contents. See the [reset checkpoint](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#common-memory-reset-and-startup-diagnostics).
 
 All three active participants now have native reasoning configured. Haiku uses a
 1,024-token extended-thinking budget within a 4,096-token total completion cap. This
 applies to conversation and memory generation. Its participant identity remains `haiku`.
 The global `thinking_enabled` flag controls prompted `[THINKING]` text, independently of
 native provider reasoning. These written rationales are not faithful hidden reasoning.
-See the [Haiku reasoning checkpoint](docs/phases/phase5/PHASE5B_HAIKU_REASONING.md).
+See the [Haiku reasoning checkpoint](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#haiku-native-reasoning).
 
 Luna uses native low reasoning with a configurable 4,096-token combined reasoning/output
 cap. This is a provisional allowance for Luna, not a matched cap across model families.
-Its participant ID is `luna`, so it starts with fresh personal memory while retaining
-access to existing shared memory. Mini's personal file remains untouched. Model-specific
-prices are recorded in `pricing.model_rates`. Conversation and protected memory budgets
-are unchanged. Live account access and compatibility are not yet verified. See the
-[Luna migration scope](docs/phases/phase5/PHASE5B_LUNA_REPLACEMENT_SCOPE.md).
+Its participant ID is `luna`. The migration used a new personal-memory identity rather
+than inheriting Mini's history. The later common reset superseded the initial retention
+of old/shared memory. Model-specific prices are recorded in `pricing.model_rates`.
+The September 14 user runs provide bounded live evidence for this configuration, not
+comprehensive provider or tool compatibility validation. See the
+[Luna migration scope](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#luna-migration).
 
 Flash uses `gemini-3.6-flash` with low native thinking and a provisional 4,096-token
-completion cap. Its new `gemini_36_flash` identity starts with fresh personal memory,
-while the old `gemini_flash.json` remains untouched. The `text-v1` request profile
+completion cap. The `gemini_36_flash` migration used a new personal-memory identity.
+The later common reset superseded the initial retention of old memory. The `text-v1` request profile
 addresses Flash without the historical formal-action instruction. Promotional prices
 are $0.75 input and $3.75 output per million tokens through December 31, 2026.
 Recheck pricing before 2027 runs. See the
-[Flash migration checkpoint](docs/phases/phase5/PHASE5B_FLASH36_REPLACEMENT.md).
+[Flash migration checkpoint](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#flash-36-replacement).
 
 Ordinary sessions receive the task request and prior-work context without instructions to
 produce JSON artifacts or use submission envelopes. Explicit artifact tasks retain their
 capture and approval protocol. Model messages remain unmodified in the console and raw
 recording, so a model can still choose JSON itself. See the
-[ordinary-context correction](docs/phases/phase5/PHASE5B_ORDINARY_CONTEXT_CORRECTION.md).
+[ordinary-context correction](docs/phases/phase5/PHASE5B_USER_RUN_MEMORY_SCOPE.md#ordinary-context-correction).
 
 Each session:
 
@@ -127,6 +130,7 @@ Each session:
 - Supports mid-session goal updates (`goal: <new goal>`)
 - Labels all messages with agent names (`[Haiku]: ...`) for attribution in shared history
 - Logs the transcript and response-format provenance as JSONL in `logs/`
+- Saves a standalone HTML companion in `logs/readable/<run-id>.html` after `main.run_session` finishes
 - Generates a per-agent memory summary at shutdown, stored in `data/memory/`
 - Picks up prior session memory on the next run, framed as settled decisions to build forward from
 
@@ -209,16 +213,27 @@ All provider calls are mocked in the test suite.
 python main.py
 ```
 
-You'll be prompted for a goal. In interactive mode, type a message each round to join the conversation, or press Enter to pass. Type `goal: <new goal>` to redirect the agents mid-session. Set `user_input_enabled: false` in `config.yaml` for fully autonomous sessions.
+Paste or type the complete goal, including multiple paragraphs. Enter `/submit` on
+its own line, review the full preview, then type `yes` to start. Pasted newlines and
+blank lines do not launch a session. `/cancel` during entry, Ctrl-C, end-of-input,
+or any confirmation other than `yes` cancels without provider calls. Empty goals
+are rejected instead of launching a default task. `/submit` and `/cancel` are reserved
+whole-line commands during initial entry.
+
+In interactive mode, messages between rounds still use single-line input. Type a
+message to join the conversation, or press Enter to pass. Type `goal: <new goal>`
+to redirect the agents mid-session. Set `user_input_enabled: false` in `config.yaml`
+for sessions without between-round user input. Planned programmatic runs retain
+their supplied task prompt and bypass interactive goal entry.
 
 ---
 
 ## Protected memory budgets
 
-Ordinary runs now keep the 20,000-token conversation allowance per participant separate
+Ordinary runs now keep the 40,000-token conversation allowance per participant separate
 from memory maintenance. In `config.yaml`, `cost_controls.memory_token_budgets` allocates
-8,000 tokens per participant for `personal_summary`, 4,000 per participant for
-`decision_extraction`, and 4,000 across the session for `consensus_merge`. Edit these
+16,000 tokens per participant for `personal_summary`, 8,000 per participant for
+`decision_extraction`, and 8,000 across the session for `consensus_merge`. Edit these
 values between runs as task needs become clearer. They count reported input plus output
 tokens, not just the generated summary. One call may cross a soft pre-call limit.
 
@@ -236,7 +251,7 @@ All runtime parameters are in `config.yaml`:
 cost_controls:
   max_turns_per_session: 10      # full rounds, not individual agent calls
   inter_turn_delay_seconds: 1.5
-  per_agent_token_cap: 20000
+  per_agent_token_cap: 40000
   thinking_enabled: true         # set false to save ~30% tokens
   user_input_enabled: false      # set true for interactive mode
   memory_history_window: 3       # max past sessions rendered into the system prompt
@@ -356,6 +371,87 @@ A terminal `[COMPLETE]` is accepted on its own line or after a finished, noncond
 prose sentence. Quoted, fenced, conditional, and nonterminal mentions are rejected by
 bounded syntax checks, not semantic interpretation. A standalone final line remains the
 recommended form. Formal artifact approvals retain their separate exact controls.
+
+### Readable session companions
+
+Open `logs/readable/<run-id>.html` in a browser to review the task, rounds, speaker
+messages, completion votes, usage, and termination. Expand sections for model-written
+rationales and distinct memory supplied to each participant. Saved personal and shared
+memories appear afterward. Repeated selections and routine storage operations are omitted. Text is preserved and escaped rather than interpreted as HTML. The file works
+offline without scripts or external resources. Termination is not a task-success grade.
+
+The companion is derived from the canonical run bundle. Original JSONL logs, bundles,
+and memory remain unchanged. Programmatic sessions with an explicit `log_root` save
+companions under that root's `readable/` folder. To export a historical bundle:
+
+```bash
+python scripts/export_readable_transcript.py data/runs/<run-id>
+python scripts/export_readable_transcript.py data/runs/<run-id> --output-dir /path/to/review
+```
+
+Exports include an integrity label and the source bundle location for detailed inspection.
+Raw event dumps, storage metadata, and hashes remain in the original evidence. Valid bundles and structurally
+valid incomplete recordings can be exported. Invalid bundles are rejected without
+repair. An interruption during a provider call can currently leave an unterminated
+operation that the inspector rejects. In that case no companion is produced. Automatic
+export failures produce a warning and preserve the original session result or exception.
+The exporter does not support legacy JSONL-only sessions without a canonical bundle.
+
+### Bounded Phase 5C study runner
+
+`python scripts/run_phase5c_study.py --help` lists three explicit actions:
+
+| Action | Required arguments | Result |
+| --- | --- | --- |
+| `prepare` | `--study-root logs/studies/<study-name> --block A-R2 (optional: --cost-stop-usd <amount>)` | Provider-free plan, readable plan notes, and exact input snapshots |
+| `execute` | `<plan.json> --approve-sha256 <plan-hash>` | Runs at most one declared block, preserving each stage |
+| `review` | `<block-directory> --approve-ledger-sha256 <ledger-hash>` | Records the human check and permits preparation of the next block |
+
+The approved default estimated-cost thresholds are $2 for three-stage blocks and $4
+for six-stage blocks. An explicit override becomes part of the reviewed plan.
+Replace angle-bracket placeholders with reviewed values. Each execution needs separate
+explicit provider approval. Preparation and execution print the relevant approval hashes.
+After completion, open `<block-directory>/index.html` and its linked session companions.
+Review the results before recording a decision to continue. The next block cannot be
+prepared without that human check. The final block also awaits review.
+
+For the alternating cross-task collection, first record the human review of the completed
+B-R3 baseline. Then prepare the first block in a new study root:
+
+```bash
+python scripts/run_phase5c_study.py prepare \
+  --study-root logs/studies/phase5c-cross-task-v2 \
+  --study-version cross-task-v2 --block AB-R1 \
+  --baseline-block logs/studies/phase5c-repeatability-retry1/B-R3
+```
+
+The plan records the baseline plan/review hashes and before/after hashes for the permitted
+protocol and scheduling-source changes. It rejects changes to other frozen conditions.
+Inspect `plan.md` and `plan.json`, then approve the exact plan hash for execution.
+Later preparation uses the same `--study-version` and root, with `--block BA-R1`,
+`AB-R2`, `BA-R2`, `AB-R3`, then `BA-R3`. Omit `--baseline-block` after AB-R1. Each needs
+the preceding block's explicit review and a separate execution approval. The original
+`repeatability-v1` order remains the default for historical workflow compatibility.
+
+Each block gets fresh isolated memory. Within it, stages share that memory and preserve
+byte-exact snapshots after every stage. Active project memory is untouched. Original
+recordings remain authoritative. Evaluation is retrospective and never feeds back into
+model prompts or automatic progression.
+
+Create `<block-directory>/STOP` to stop before the next session. Ctrl+C requests
+interruption of the current session, but cannot guarantee cancellation of an already
+sent provider request. The configured cost stop is checked between sessions using
+recorded estimates. It is not a hard invoice ceiling or an in-session budget override.
+Existing per-session token and round controls remain unchanged.
+
+Plans are single-use, including failed or interrupted attempts. Changed source, input
+snapshots, configuration, or prior review invalidates execution. Blocks must use the
+same frozen inputs within a study version. The explicit v1-to-v2 boundary above does
+not resume an old block or import its memory. Failures require a human decision. The
+runner does not implement failed-block continuation plans or automatic resumption. It refuses
+existing execution roots and records ambiguous attempts as uncertain. See the
+[runner contract](docs/phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md#implementation-history-supporting-these-observations) and
+[study protocol](docs/phases/phase5/PHASE5C_REPEATABILITY_PROTOCOL.md).
 
 ### Phase 3 task fixture catalogs
 

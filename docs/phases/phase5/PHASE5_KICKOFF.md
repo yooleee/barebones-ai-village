@@ -1,74 +1,37 @@
-# Phase 5 current entry point
+# Phase 5 entry point
 
-Status: updated on 2026-09-11 after the user's research-direction correction. Phase 5A
-is concluded under an explicitly revised boundary. Its former live protocol gate remains
-failed. Phase 5B starts with analysis of existing book-club sessions. This document supersedes the earlier kickoff's requirement
-to achieve a full live approval cycle before memory work. No runtime change is implied.
+Phase 5A concluded under an explicit acceptance realignment on September 11, 2026.
+Phase 5B then produced exploratory memory/collaboration observations through September 14.
+The active phase is Phase 5C. Use the [documentation index](../../README.md) for its
+current handoff and evidence, and the [roadmap](../../ROADMAP.md) for next decisions.
+This entry point preserves the phase boundaries rather than restarting completed work.
 
-## Reading order
+## Carryover from completed subphases
 
-1. [Project instructions](../../../AGENTS.md), [README](../../../README.md), and
-   [documentation index](../../README.md).
-2. [Roadmap](../../ROADMAP.md), particularly Phases 5 and 6.
-3. [Phase 5A acceptance realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md), including the
-   book-club example and preserved distinction between behavioral and infrastructure failures.
-4. [Phase 5B user-run memory scope](PHASE5B_USER_RUN_MEMORY_SCOPE.md).
-5. [Phase 4 memory contract](../phase4/PHASE4_MEMORY_POLICY_SCOPE.md) and
-   [acceptance audit](../phase4/PHASE4_ACCEPTANCE_AUDIT.md) when examining policy behavior.
-6. [Latest formal live report](PHASE5A_ADDRESSED_TURN_LIVE_REPORT.md) for the known
-   budget-plan mismatch. Consult the [formal protocol scope](PHASE5A_COOPERATIVE_PROTOCOL_SCOPE.md)
-   only as needed for that optional mode and its historical evidence.
+- [Acceptance realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md): formal workflow reliability
+  remained unproven. A successful full approval cycle stopped being a prerequisite for
+  ordinary collaboration research. Rejected controls and failed gates remain unchanged.
+- [Phase 5A live results](PHASE5A_LIVE_INTEGRATION_REPORT.md#addressed-turn-attempt): correct
+  artifacts coexisted with approval failures and a formal per-participant-cap discrepancy.
+  Resolve the intended budget contract before promising that bound in another formal run.
+- [Phase 5B conditions](PHASE5B_USER_RUN_MEMORY_SCOPE.md): protected maintenance reserves,
+  bounded roster/reasoning changes, memory resets and ordinary-context correction.
+- [Phase 5B observations](PHASE5B_TASK_PAIR_OBSERVATIONS.md): memory uptake and loss,
+  collaboration, uncertain assumptions and stopping overhead across distinct conditions.
+  These runs did not establish a controlled memory-policy advantage.
 
-Inspect the current source and dirty worktree before proposing changes. Preserve existing
-edits, user memory, and all historical runs. Dated test counts are checkpoint evidence,
-not current verification.
+## Continuing Phase 5
 
-## Immediate objective
+Inspect current source and the dirty worktree before proposing changes. Preserve unrelated
+edits and historical evidence. Test counts in completed-phase records are dated checks.
+Use the [formal protocol scope](PHASE5A_COOPERATIVE_PROTOCOL_SCOPE.md) when changing that
+optional mode, and the [Phase 4 memory contract](../phase4/PHASE4_MEMORY_POLICY_SCOPE.md)
+when changing policy behavior. Current operator commands belong in the [README](../../../README.md).
 
-Begin with the [book-club analysis](PHASE5B_BOOK_CLUB_ANALYSIS.md), including missing
-persisted details and repeated questions despite disabled user input. Budget reservation
-and participation framing are separate proposed follow-ups, not implemented fixes.
-
-Prepare ordinary user-run collaboration under declared memory conditions. The user and
-assistant design reasonable tasks together. The user launches `python main.py`, then the
-saved session is analyzed afterward. Models share a problem with equal action permissions,
-without exclusive roles or a required conversation sequence. Agreement, disagreement,
-repetition, incomplete work, and unexpected approaches are observations.
-
-Start with existing no-persistence and structured-memory policies. Check how the ordinary
-launcher selects configuration and isolated memory, records task and user participation,
-and enforces budgets. If a small change is needed, explain it and obtain implementation
-acknowledgment. Do not build a collection framework before establishing that need.
-
-Do not rerun formal approval probes, implement action-metadata redesign, or require four
-policies as a prerequisite. No provider execution, new policy, launcher patch, commit,
-push, or external report is authorized by this kickoff. Initial collaborative runs are
-performed by the user. Assistant-run provider tests require separate explicit approval.
-
-## Responsibilities and acceptance
-
-`main.py` starts sessions. `village/chat_room.py` owns conversation and lifecycle,
-`village/agent.py` prepares requests, and `village/memory.py` owns policy state and selection.
-`experiment/` records and inspects evidence. Analysis consumes saved evidence afterward
-without modifying raw records or steering the completed session.
-
-| Subphase | Current boundary |
-|---|---|
-| 5A | Concluded by explicit scope revision. Existing conversation/recording supports next-stage preparation. Formal live approval reliability remains unproven. |
-| 5B | User can run agreed tasks under declared memory conditions, locate reliable evidence, and analyze outcomes. Start with two existing policies and add alternatives incrementally. |
-| 5C | Extend ordinary tasks with meaningful cross-session dependencies under separately reviewed designs. No prescribed roles or universal approval requirement. |
-
-Keep task quality, collaboration observations, termination, and evidence integrity separate.
-Preserve strict artifact capture and candidate-hash effects when formal artifact mode is
-selected. Do not retroactively relabel rejected controls as approvals. Enforce actual
-access and spending contracts. The known formal per-participant-cap mismatch remains
-an infrastructure issue to resolve before promising that bound in another formal run.
-
-For comparisons, declare prior exposure, available context, memory policy/access, roster,
-personas, budgets, and user participation. Keep relevant factors comparable or report
-differences. Record unexpected findings as well as predeclared questions. Memory citations
-or consensus alone do not establish memory benefit. A single run is exploratory evidence.
-
-Retain the lightweight roster. The dedicated roster-flexibility and Luna review remains
-separate deferred work. Phase 6 supports a deliberate comparison study when readiness and
-task design justify it. It does not prohibit exploratory analysis during Phase 5.
+Phase 5C expands meaningful cross-session tasks. Define task requirements and memory
+access without prescribing exclusive model roles or universal unanimity. Keep task
+quality, collaboration observations, termination and evidence integrity distinct.
+Declare changed factors and comparison controls. Agreement and memory citations alone
+do not establish correctness or memory benefit. The broader roster-flexibility design
+and Phase 6 comparison studies remain separately scoped work. This document authorizes
+no new implementation, provider execution, reset, commit, push or external report.

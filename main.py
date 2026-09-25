@@ -26,6 +26,7 @@ from experiment.protocol import (
     canonical_json_sha256,
 )
 from experiment.recorder import RecorderError, RunBundleRecorder, content_sha256
+from experiment.readable import export_readable_transcript
 from experiment.schema import (
     AgentSpec,
     CodeState,
@@ -545,6 +546,30 @@ class SessionRunResult:
 AgentBuilder = Callable[..., list[Agent]]
 
 
+def _save_readable_companion(bundle_path: Path, log_root: str | Path | None) -> None:
+    """Export derived HTML after recording without changing runtime success or errors.
+
+    Args:
+        bundle_path: The durable bundle, possibly incomplete after an interruption.
+        log_root: Caller-owned log root or None for the ordinary logs directory.
+
+    Returns:
+        None. Reports the output path or a bounded warning to the operator.
+
+    Why:
+        A convenience export must never hide the original session exception or
+        rewrite its termination. The same bundle can be exported again offline.
+    """
+    try:
+        output = export_readable_transcript(bundle_path, Path(log_root or "logs") / "readable")
+        show_info(f"Readable transcript saved to {output}")
+    except Exception as exc:
+        show_error(
+            f"Readable transcript export failed ({type(exc).__name__}). "
+            "Session records are unchanged. Retry with scripts/export_readable_transcript.py."
+        )
+
+
 def run_session(
     config: Config,
     goal: str,
@@ -563,7 +588,7 @@ def run_session(
         run_plan: Optional Phase 3 plan carrying preassigned identities.
         resolved_prior_artifacts: Exact prior text keyed by logical reference.
         memory_root: Optional isolated root for every memory read and write.
-        log_root: Optional isolated root for the legacy session transcript.
+        log_root: Optional isolated root for JSONL logs and readable companions.
         agent_builder: Optional constructor seam for deterministic offline tests.
 
     Returns:
@@ -602,63 +627,103 @@ def run_session(
         ) from exc
 
     try:
-        memory_context = context_type.load(
-            agent_names, window=config.cost_controls.memory_history_window,
-            memory_root=memory_root, allow_migration=run_plan is None, recorder=recorder,
-        )
-    except RecorderError as exc:
-        raise SessionStartupError(f"Failed to record startup memory: {exc}") from exc
-    except Exception as exc:
         try:
-            _finalize_startup_failure(
-                recorder, exc, stage="memory", termination_reason=TerminationReason.RUNTIME_ERROR,
+            memory_context = context_type.load(
+                agent_names, window=config.cost_controls.memory_history_window,
+                memory_root=memory_root, allow_migration=run_plan is None, recorder=recorder,
             )
-        except RecorderError as recorder_error:
-            raise SessionStartupError("Failed to record memory startup failure.") from recorder_error
-        raise SessionStartupError(_memory_startup_message(exc)) from exc
+        except RecorderError as exc:
+            raise SessionStartupError(f"Failed to record startup memory: {exc}") from exc
+        except Exception as exc:
+            try:
+                _finalize_startup_failure(
+                    recorder, exc, stage="memory", termination_reason=TerminationReason.RUNTIME_ERROR,
+                )
+            except RecorderError as recorder_error:
+                raise SessionStartupError("Failed to record memory startup failure.") from recorder_error
+            raise SessionStartupError(_memory_startup_message(exc)) from exc
 
-    builder = agent_builder or build_agents
-    try:
-        builder_kwargs = {
+        builder = agent_builder or build_agents
+        try:
+            builder_kwargs = {
+                "recorder": recorder,
+                "cost_estimator": cost_controller.estimate_cost,
+                "usage_recorder": cost_controller.record,
+                "tool_budget_gate": cost_controller.tool_budget_remaining,
+                "tool_usage_recorder": cost_controller.record_tool,
+                "model_budget_gate": cost_controller.budget_remaining,
+                "context_budget_gate": cost_controller.context_within_budget,
+            }
+            if memory_root is not None:
+                builder_kwargs["memory_root"] = memory_root
+            agents = builder(config, **builder_kwargs)
+        except Exception as exc:
+            try:
+                _finalize_startup_failure(recorder, exc)
+            except RecorderError as recorder_error:
+                raise SessionStartupError(
+                    "Failed to record agent initialization error: "
+                    f"{recorder_error}"
+                ) from recorder_error
+            raise SessionStartupError(f"Failed to initialize agents: {exc}") from exc
+
+        room_kwargs = {
+            "agents": agents,
+            "cost_controller": cost_controller,
+            "config": config,
+            "memory_context": memory_context,
             "recorder": recorder,
-            "cost_estimator": cost_controller.estimate_cost,
-            "usage_recorder": cost_controller.record,
-            "tool_budget_gate": cost_controller.tool_budget_remaining,
-            "tool_usage_recorder": cost_controller.record_tool,
-            "model_budget_gate": cost_controller.budget_remaining,
-            "context_budget_gate": cost_controller.context_within_budget,
         }
         if memory_root is not None:
-            builder_kwargs["memory_root"] = memory_root
-        agents = builder(config, **builder_kwargs)
-    except Exception as exc:
-        try:
-            _finalize_startup_failure(recorder, exc)
-        except RecorderError as recorder_error:
-            raise SessionStartupError(
-                "Failed to record agent initialization error: "
-                f"{recorder_error}"
-            ) from recorder_error
-        raise SessionStartupError(f"Failed to initialize agents: {exc}") from exc
+            room_kwargs["memory_root"] = memory_root
+        if log_root is not None:
+            room_kwargs["log_root"] = log_root
+        room = ChatRoom(**room_kwargs)
+        state = room.run(goal)
+        return SessionRunResult(
+            state=state,
+            bundle_path=recorder.bundle_path,
+            usage=cost_controller.get_report(),
+        )
+    finally:
+        _save_readable_companion(recorder.bundle_path, log_root)
 
-    room_kwargs = {
-        "agents": agents,
-        "cost_controller": cost_controller,
-        "config": config,
-        "memory_context": memory_context,
-        "recorder": recorder,
-    }
-    if memory_root is not None:
-        room_kwargs["memory_root"] = memory_root
-    if log_root is not None:
-        room_kwargs["log_root"] = log_root
-    room = ChatRoom(**room_kwargs)
-    state = room.run(goal)
-    return SessionRunResult(
-        state=state,
-        bundle_path=recorder.bundle_path,
-        usage=cost_controller.get_report(),
-    )
+
+
+def read_session_goal() -> str | None:
+    """Collect and confirm a multiline goal from terminal input.
+
+    Returns:
+        The complete goal, preserving line breaks, or None when cancelled.
+
+    Why:
+        Pasted newlines must not start paid work or leave prompt fragments for
+        the shell. A separate submit command and preview make the launch explicit.
+    """
+    print("Paste or type your goal. Blank lines are allowed.")
+    print("Enter /submit on its own line to review, or /cancel to cancel.")
+    lines: list[str] = []
+    try:
+        while True:
+            line = input("> ")
+            if line == "/cancel":
+                return None
+            if line != "/submit":
+                lines.append(line)
+                continue
+            goal = "\n".join(lines)
+            if not goal.strip():
+                print("The goal is empty. Enter a goal before submitting.")
+                lines.clear()
+                continue
+            print("\n--- Complete session goal ---")
+            print(goal)
+            print("--- End of session goal ---\n")
+            if input("Start session with this goal? Type yes to start: ").strip().lower() == "yes":
+                return goal
+            return None
+    except (EOFError, KeyboardInterrupt):
+        return None
 
 
 def main(
@@ -703,10 +768,10 @@ def main(
         print(f"{len(active_configs)} agents will collaborate toward your goal.")
     print()
     if run_plan is None:
-        goal = input("What is the goal for this session? > ").strip()
-        if not goal:
-            goal = "Have an open-ended discussion about ideas for a Python side project."
-            show_info(f"No goal entered — using default: {goal}")
+        goal = read_session_goal()
+        if goal is None:
+            show_info("Session cancelled. No provider calls were made.")
+            return
     else:
         goal = run_plan.task_instance.prompt
 

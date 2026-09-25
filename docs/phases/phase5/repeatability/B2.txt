@@ -1,0 +1,9 @@
+Continue designing the free, open-source cross-jurisdiction reference tool using this fictional update. A reviewer checked another sample and found that one entry in a source can correspond to several entries elsewhere. An attached qualification also changes the apparent scope. A single row pairing or a similar heading is therefore insufficient to assert equivalence.
+
+Here is the current fictional review example, supplied directly for this stage:
+US-DEMO-2 is a nested entry listing "Instrument Gamma" and "Instrument Delta", with note N2: "This demo entry excludes standalone training units."
+EU-DEMO-B is a table row for "Instrument Gamma" and EU-DEMO-C is a separate row for "Instrument Delta". Both refer to N2 with the same wording.
+AU-DEMO-II is numbered prose covering "Instruments Gamma and Delta", with note N3: "This demo entry includes standalone training units."
+The reviewer has flagged these as candidates for comparison, not confirmed legal equivalents. All content is invented for the exercise.
+
+Revise the representation and side-by-side workflow to accommodate multiple candidate relationships and visible qualifications without silently flattening differences. Explain which earlier decisions remain or change. Earlier design text is not supplied, so distinguish available project memory from new proposals and details you cannot establish. No implementation, browsing, or external actions are requested.

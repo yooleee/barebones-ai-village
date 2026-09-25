@@ -9,11 +9,11 @@
 cost_controls:
   max_turns_per_session: 10         # Full rounds (each = 3 agent turns + 1 user turn)
   inter_turn_delay_seconds: 1.5     # Sleep between agent turns (rate limit buffer)
-  per_agent_token_cap: 20000        # Conversation cap when protected memory budgets are enabled
+  per_agent_token_cap: 40000        # Conversation cap when protected memory budgets are enabled
   memory_token_budgets:             # Input + output tokens, separate reported-usage gates
-    personal_summary: 8000         # Per participant
-    decision_extraction: 4000      # Per participant
-    consensus_merge: 4000          # Shared across the session
+    personal_summary: 16000         # Per participant
+    decision_extraction: 8000      # Per participant
+    consensus_merge: 8000          # Shared across the session
   thinking_enabled: true            # Prompted rationale only. Native reasoning is configured per model
   user_input_enabled: false          # Set false to run fully autonomous sessions without user prompts
   memory_history_window: 3           # Max number of past sessions to include in the system prompt memory section

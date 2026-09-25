@@ -1,47 +1,25 @@
-# Phase 5A cooperative protocol, first unit
+# Phase 5A cooperative protocol
 
-Status: implementation authorized on 2026-09-11 after scope review. The first offline
-unit is implemented in the worktree, with final offline verification and independent
-code checking complete. Phase 5A's separately approved live integration gate remains open.
+Phase 5A implemented an optional formal artifact protocol on September 11, 2026.
+The [acceptance realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md) concluded the phase
+without claiming reliable live protocol compliance. Ordinary model collaboration and
+memory research do not require a successful formal cycle. This document owns the
+protocol contract and implemented design decisions. The [live report](PHASE5A_LIVE_INTEGRATION_REPORT.md)
+owns the dated results and failures.
 
-Current disposition: the [2026-09-11 acceptance realignment](PHASE5A_ACCEPTANCE_REALIGNMENT.md)
-supersedes the open live gate as a prerequisite for memory research. The implementation
-and dated evidence below remain unchanged. Formal protocol reliability was not established.
+## Decisions and boundary
 
-## Approved decisions and boundary
+Every participant has equal action permissions and chooses actions on its ordinary
+sequential turn. Personas do not assign exclusive proposer, reviewer or approver roles.
+Review and replacement are separate actions. Evaluation grades the final selected
+candidate even without consensus. The closure allowance starts at the first candidate
+and does not restart when it is replaced.
 
-Every participant has the same action permissions. Personas can influence approaches
-and contributions, but never assign an exclusive proposer, reviewer, or approver role.
-Participants select their actions on their ordinary sequential turns.
+The original unit added discussion and attributed review to the existing artifact path.
+It also removed the grading assumption that exactly one artifact could be captured,
+which had rejected valid within-session replacements. These are runtime capabilities,
+not evidence that models reliably use them.
 
-The user accepted these choices:
-
-1. Constrained participant-selected actions rather than scheduled discussion/submission turns.
-2. Review and replacement are separate turns. Review text can suggest changes but has no
-   submission, approval, or withdrawal effects.
-3. Evaluation grades the final selected candidate even without runtime consensus.
-4. The existing closure allowance remains fixed and does not restart on replacement.
-
-This unit adds no memory policy, provider, model judge, framework, task family, or budget
-increase. The configured Haiku 4.5, GPT-4o-mini, and Gemini 2.5 Flash roster is retained.
-Provider runs, commits, pushes, and external reports require separate explicit approval.
-Existing worktree documentation edits, historical bundles, and local memory are preserved.
-
-## Verified starting gap
-
-Before this unit, `ChatRoom._formal_response_instruction` demanded an immediate artifact,
-then approval, withdrawal, or replacement. It offered no formal discussion or attributed
-review action. The artifact parser was already strict, and candidate approvals already
-persisted across rounds and were invalidated on changed content.
-
-`_family_artifact_evidence` required exactly one captured artifact of the expected role.
-A valid first submission and valid replacement therefore failed cardinality checks.
-Simply changing prompts could not establish a graded revision workflow.
-
-The closure counter starts with the first valid candidate and counts every subsequent
-round, including substantive review and revision. The default remains two additional
-rounds. Historical Phase 3 success with zero live approvals remains a limitation, not
-proof that this protocol resolves provider compliance.
 
 ## Communication contract
 
@@ -76,8 +54,7 @@ counters. Review adds evidence without imposing another mandatory workflow stage
   Every capture still has its own durable artifact identity.
 - Stale review, approval, or withdrawal is rejected without state mutation.
 - Malformed actions receive bounded feedback and retain the current candidate and votes.
-  The [approved feedback patch](PHASE5A_CONTROL_REPAIR_PROPOSAL.md#implementation-checkpoint)
-  keeps feedback with its participant until that participant performs an accepted action.
+  Feedback stays with its participant until that participant performs an accepted action.
   Participants remain free to choose their next valid action.
 - Budget, turn, and closure exhaustion preserve the candidate or explicit absence.
   Neither exhaustion nor consensus determines the evaluated outcome.
@@ -136,51 +113,89 @@ submission interface. The accepted grammar keeps artifact capture unchanged and 
 participant choice explicit. Separate review and revision consume more turns in exchange
 for unambiguous attribution and approval effects.
 
-## Acceptance evidence and limits
+## Request preparation and feedback
 
-Live-gate preparation is documented in the [bounded live plan](PHASE5A_LIVE_INTEGRATION_PLAN.md).
-It proposes explicit group-budget overrides and includes a follow-up resolver correction so
-a revised predecessor supplies its final selected candidate. No live execution is approved
-by the offline implementation checkpoint below.
+The September 11 repairs keep rejection feedback by participant. It survives another
+participant's successful turn and clears only after its owner performs an accepted
+action. Legacy artifact feedback remains separate. Authoritative feedback uses fixed
+explanations, not copied untrusted response bodies.
 
-Current deterministic verification:
+Cooperative autonomous transitions and empty interactive turns use neutral runtime
+wording rather than asking models to continue discussion. Actual human text and ordinary
+chat retain their own paths. Requests include the exact candidate reference, personal
+approval state, and recorded/missing approvers in roster order, including silenced
+participants. Lists are recomputed after approvals, withdrawals and replacements.
+Capture and review prose do not imply approval or a correctness grade.
 
-- `.aivillage-venv/bin/python -m pytest -q --tb=short`: 713 passed in 12.19 seconds.
-- `.aivillage-venv/bin/python -m compileall -q main.py village experiment scripts tests`:
-  exit 0. These commands used the pinned macOS environment.
-- Local Markdown link check: 80 checked, zero broken. `git diff --check`: exit 0.
-- Inspection CLI on the three-participant fixture: valid, zero issues, nine completed
-  model operations, two captures, consensus. Python emitted the existing runpy module
-  import warning before the valid report.
-- Provider-free pilot planning CLI completed without constructing clients. Its temporary
-  single-agent smoke plan is not an approved live integration plan.
-- The protocol tests exercise three real adapters with mocked external SDK clients,
-  discussion and review bodies, stale approvals, revision, identical resubmission,
-  withdrawal, malformed submissions, role flexibility, and budget exhaustion.
-- Development specification grading covers corrected final content with earlier captures
-  preserved, correct unapproved content, and incorrect unanimously approved content.
-- Tampering checks cover review targets, actors, candidate selection, approval provenance,
-  final target substitution, whole-provider-output agreement, and capture-before-selection
-  ordering. Every interrupted prefix of the cooperative event stream is also checked.
-- Existing offline pilot checks continue through all five task semantics and human review.
+Known display-name prefixes at the start of rejected responses produce an owner-specific
+hint. The runtime does not strip them into executable controls. Labels inside opaque
+review/discussion bodies remain inert. The hint does not assert that a prefix is the
+response's only defect.
 
-Independent Codex checker review accepted the implementation after two integrity repairs.
-The checker identified that an interruption after a committed submission but before capture
-must preserve an unknown result. The maker also found that selection must follow durable
-capture. Both have regression tests. The checker independently reran all 29 protocol tests
-(29 passed in 1.32 seconds) and probed completed-state strictness and late provider completion.
-The final 713-test full suite was run by the implementing agent after those repairs.
+For formal cooperative conversation, the OpenAI adapter appends an addressed user turn
+referring to authoritative task and approval state. The same preparation supplies
+measurement, initial request recording and sending. Tool follow-ups extend that prepared
+request without adding another addressed turn. Ordinary chat, legacy task and lifecycle
+calls were outside this patch. The addressed-turn live attempt still produced copied
+labels and failed approval, so request delivery is verified but a reliable behavioral
+remedy is not.
 
-All provider outputs in these checks are scripted. They establish runtime and evidence
-contracts, not live cooperation, model performance, or memory-policy superiority.
-A separately scoped and approved bounded live integration is still required to complete
-Phase 5A. Historical poem runs and previously approved plans do not satisfy or authorize it.
+### Gemini compatibility profile
 
+The opt-in `cooperative-text-v1` profile adapts the final turn to nonempty user text,
+records explicit native reasoning/output settings and keeps strict formal response
+parsing. The September 11 audit found that changing the model name alone retained a
+model-prefill request. Local SDK schema support did not establish server compatibility.
+The historical six-request probe and subsequent paired attempts are in the live report.
 
-### Request-clarity follow-up, 2026-09-11
+Native thinking differs from the application's prompted rationale setting. Output limits
+include provider-reported thinking where applicable. Missing thinking metadata remains
+unknown. A small output allowance can truncate controls, but this did not establish the
+cause of historical empty STOP responses. Tool-call ID and thought-signature handling
+were separate compatibility gaps, outside the tools-disabled checks.
 
-The [approved request-clarity unit](PHASE5A_REQUEST_CLARITY_SCOPE.md#unit-1-implementation-checkpoint)
-adds neutral formal round transitions, specific feedback for copied speaker labels,
-and recorded group approval lists. Grammar, action effects, personas, budgets, and
-historical gates are unchanged. The 770-test offline suite passed. Live effects remain
-unverified and any new provider attempt needs a separate bounded approval.
+## Development review and revision exercise
+
+The garden tasks can be correct on their first submission, so lack of replacement is
+not itself poor collaboration. The supplemental workshop exercise supplied a declared
+provisional schedule with welcome [540,555], practical [550,580] and cleanup [580,595].
+Practical overlaps welcome. A valid final schedule moves practical to [555,585] and
+cleanup to [585,600]. The grader checks schema, final stage, durations, order and deadline.
+The original practical and cleanup intervals abut rather than overlap. Ending at 595
+already satisfies the deadline. Some live review claims were therefore incorrect even
+when the final correction was valid.
+
+The exercise asks for discussion, exact initial-draft capture, attributed review,
+substantive replacement and full-roster final approval. It is a seeded-defect integration
+exercise, not a measure of spontaneous error discovery. A correct first-turn answer can
+fail that workflow test. Combining it with earlier task-semantic evidence was explicit,
+not a claim that every criterion passed in one condition.
+
+The additive catalog `tasks/phase5/explicit-draft/` clarifies that artifact content is
+`inputs.draft`, not its wrapper or constraints. It keeps the same problem and grader,
+with new task/sequence identities and unchanged source/definition copies. It is revised
+wording, not independent development data. Original fixture bytes remain preserved.
+Historical supplemental plan version 2 freezes the selected variant and rejects an
+execution override. Dynamic mid-session task updates and a separate action-metadata
+channel were deferred, not implemented as part of this work.
+
+## Verification and limits
+
+The initial September 11 offline checkpoint passed 713 tests, including real adapters
+with scripted SDK replies, strict provenance/tampering checks, legacy compatibility and
+all five pilot task semantics. A checker identified that interruption between a committed
+submission and durable capture must retain an unknown result. Capture-before-selection
+ordering was also repaired and regression-tested.
+
+Subsequent feedback, request-clarity, explicit-draft and addressed-turn checkpoints
+reached 747, 770, 773 and 779 full-suite passes respectively. These are dated results,
+not a current test run. Checks covered owner-only feedback, neutral transitions,
+approval-list changes, measured/recorded/sent request agreement, strict prefix rejection,
+variant freezing and unchanged ordinary/legacy behavior. Independent reviews examined
+those contracts. Scripted output verifies runtime and evidence behavior, not live model
+quality, cooperation reliability or memory benefit.
+
+The live report retains the formal budget discrepancy: purpose budgets did not also
+enforce the per-participant cap promised by historical prose. Resolve and test the
+intended contract before another formal paid run. Future file-editing tools also require
+the separately recorded sandbox design. Existing plans are consumed historical records.

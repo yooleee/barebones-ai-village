@@ -35,6 +35,32 @@ architecture. Include a concrete example when useful. Keep enough explanation in
 the response for the user to understand the result without opening the linked
 documentation.
 
+## Documentation scope
+
+- README owns setup, current operator commands and architecture. The roadmap owns
+  research direction and next decisions. The index routes readers to current documents
+  and separates historical records. Each fact has one maintained home.
+- Update those owners when behavior or direction changes. Routine patch plans,
+  configuration changes, checkpoints and test output do not need standalone documents.
+- Create a separate document for a substantial reusable contract, a study protocol with
+  independently approved conditions, or a research report with unique findings. State
+  its purpose and intended reader in the implementation plan before creating it.
+- Use one primary human-readable report per study or audit. Keep reproducible tables,
+  raw records and machine-readable evidence as supporting artifacts rather than parallel
+  narrative reports. Keep exact approved prompts and manifests even when prose overlaps.
+- Reuse one active handoff for the current work. On completion, transfer unresolved
+  decisions to their owner and retire the handoff. Preserve historical findings, not
+  every obsolete plan, checklist or assistant summary as a separate file.
+- Consolidation must retain unique findings, dates, disagreements, limitations and
+  provenance, update incoming links, and remove superseded copies. Preserve sealed or
+  sole-copy evidence before removing a document. Never change historical results to
+  make them agree with a newer interpretation.
+- Put disposable probes, transcript exports and scratch analysis in ignored local study
+  directories or temporary storage. Retain a reproducible analysis script when needed
+  to substantiate a retained result. Scope any new permanent module to a current use.
+- Before editing a frozen study input, check plan and continuation hashes. Cleanup must
+  use a newly reviewed baseline when required, never bypass drift detection.
+
 ## Experimental guarantees
 
 - Preserve raw session logs and historical findings. Extend evidence formats

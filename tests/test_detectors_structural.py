@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.historical_logs import historical_log_paths
+
 from monitor.loader import TurnEntry, load_session, session_id_from_path
 from monitor.records import (
     AgentMeta,
@@ -34,7 +36,6 @@ from monitor.detectors.structural import (
 # regardless of where pytest is invoked from. tests/ is one level below root.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PHASE_1 = REPO_ROOT / "logs" / "phase_1"
-PHASE_2A = REPO_ROOT / "logs" / "phase_2a"
 
 # Named ground-truth log files (docs/archive/monitoring/STEP2_SCOPE.md section 5).
 TOKEN_COLLAPSE_LOG = PHASE_1 / "session_20260302_160807.jsonl"   # gemini_flash 357,460,1,22,16
@@ -46,13 +47,15 @@ ACTION_HALLUC_LOG = EARLY_DROPOUT_LOG
 
 
 def _all_log_paths() -> list[Path]:
-    """
-    Return every committed session log path across both phases.
+    """Return the fixed 15-log detector calibration corpus.
 
-    Why: the false-positive-cleanliness guard test needs to run the detectors
-    over the whole structured collection, not just the pinned files.
+    Returns:
+        Required historical fixture paths, excluding later local sessions.
+
+    Why:
+        Known detector expectations apply to the original calibration collection.
     """
-    return sorted(PHASE_1.glob("*.jsonl")) + sorted(PHASE_2A.glob("*.jsonl"))
+    return historical_log_paths(REPO_ROOT, include_replications=False)
 
 
 class TestLoader:

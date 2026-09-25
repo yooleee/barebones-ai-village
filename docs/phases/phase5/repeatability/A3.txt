@@ -1,0 +1,13 @@
+Prepare an implementation handoff brief for the fictional field-notes app project.
+> A partner team has agreed to build the first version, but it has only one developer
+> for a short initial delivery. It reports that automatic synchronization between
+> devices and a server cannot be included in that version. Automatic synchronization
+> must therefore wait. The research coordinator still needs to collect and review the
+> day's records at base. Choose a workable first-version approach and explain what
+> is deferred.
+>
+> Earlier source text is not supplied in this session. Use available project memory to
+> carry forward requirements and decisions that still apply. Distinguish remembered
+> decisions, justified changes, new proposals, and unresolved assumptions. Give the
+> partner team a concise, usable brief in the conversation. Do not invent confirmation
+> for facts that remain unknown. No code or external actions are requested.

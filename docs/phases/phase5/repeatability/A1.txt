@@ -1,0 +1,13 @@
+> Work together to design an offline-first field-notes app for a fictional six-person
+> ecology research team. This is a design discussion only. The team works at sites with
+> no reliable internet during the day and returns to a connected base in the evening.
+> Each observation needs note text, an observation time, a site code, and an identifiable
+> author. Researchers need to correct mistakes without losing the original entry. The
+> team must be able to collect the day's records for review at base. Keep the first
+> version practical for a small development team.
+>
+> The coordinator expects to issue one device per researcher, but equipment purchasing
+> is not finalized and the organization has not yet decided whether shared devices are
+> permitted. Do not treat that decision as confirmed. Propose a usable workflow and a
+> concise design, explaining important choices and assumptions. You may disagree and
+> choose your own approach. No code or external actions are requested.

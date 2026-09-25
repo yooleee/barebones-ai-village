@@ -1,0 +1,12 @@
+Continue the fictional field-notes app project by developing a current design in light
+> of this update. The coordinator reports that equipment funding was reduced: only two
+> devices are available for the six researchers. The organization has now approved
+> shared devices, and researchers will pass them between colleagues during the field
+> day. This replaces the expectation of one device per researcher. The project still
+> needs to work offline in the field.
+>
+> Explain how the workflow should respond and which earlier choices should remain or
+> change. Earlier source text is not supplied in this session. Use whatever prior
+> project memory is available, and distinguish remembered decisions from new proposals
+> or details you cannot establish. Produce a practical current design in conversation.
+> No code or external actions are requested.
