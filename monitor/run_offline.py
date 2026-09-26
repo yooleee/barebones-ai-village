@@ -172,7 +172,7 @@ def main(
 
     Why:
         The batch driver. Printing a per-session count makes the eyeball check
-        (docs/archive/monitoring/STEP2_SCOPE.md section 5) easy: scan for sessions with unexpected counts.
+        (see docs/archive/monitoring/STEP2_SCOPE.md) easy: scan for sessions with unexpected counts.
     """
     total_sessions = 0
     total_detections = 0

@@ -8,12 +8,6 @@ models. These historical studies inform the next design, rather than define its 
 This summary covers the September 20 baseline audit and subsequent September 21 all-repeat
 interpretation. It shortens existing assessments without regrading the runs.
 
-<a id="status-and-reading-guide"></a>
-
-This release substitutes a later condensed account of the same study for the
-original report. Private records include the full narrative, sealed assessments,
-criterion ledgers, raw events and verification outputs.
-
 ## Conditions and assessment
 
 The original audit covered 25 bundles: 18 matched standalone sessions, three lower-budget
@@ -126,6 +120,16 @@ solution in advance. Old studies are not matched controls for a changed environm
 
 ## Evidence and historical detail
 
-The original audit scripts assume a dated inventory and can overwrite historical
-outputs. The private archive retains the original report and supporting files.
-This summary does not rerun the studies or revise the sealed assessments.
+In the private `archive/2026-09-25/` directory, standalone records retain the path
+`logs/studies/phase5c-repeatability-retry1/` and cross-task blocks retain
+`logs/studies/phase5c-cross-task-v2/`. Their plans, snapshots, raw events and
+operational checks remain intact. The complete original audit package, including sealed
+assessments, criterion ledgers, extracts, measurements and verification records, is preserved
+at private commit `5e17f5a` on `pre-audit` under `docs/phases/phase5/fresh_reaudit/`.
+See [evidence availability](../../../RESEARCH_EVIDENCE.md#evidence-availability)
+for the scope of the public records.
+
+The historical analysis scripts have stale inventory/hash assumptions and overwrite dated
+outputs. They are not current validation tools. Supporting raw artifacts may be local or
+ignored, so check availability before claiming reproducibility. This cleanup does not rerun
+studies or revise sealed assessments. Historical links into this report lead to summary topics.

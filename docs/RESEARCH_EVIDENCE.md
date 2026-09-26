@@ -1,88 +1,62 @@
-# Research evidence guide
+# Using research evidence
 
-Prepared with AI assistance on 2026-09-15. This guide maps existing research
-records and useful checkpoint fields. It does not independently revalidate the
-linked experiments or establish personal ownership of their components.
+A valid run bundle establishes record integrity, not task success. Criterion coverage does
+not establish working software, a memory benefit or superior group performance. Model-written
+rationales are not verified hidden reasoning.
 
-The [roadmap](ROADMAP.md) remains authoritative for research direction and phase
-boundaries. The [project README](../README.md) describes implemented behavior and
-operator commands. The [documentation index](README.md) provides the full inventory.
+For a meaningful study, retain the question, exact conditions and inputs, declared controls,
+procedure, evaluation rules, raw evidence locations, results and limitations. Record deviations
+and retrospective judgments explicitly. Keep missing information unknown. These belong in
+one existing study owner and its supporting artifacts, not separate documents per checkpoint.
 
-## Evidence across phases
+Tasks, model rosters and memory policies may vary between studies. When attributing an effect
+to memory, use matched conditions or another explicit control design. Repetition describes
+variation under the observed conditions. It does not remove confounding or create a held-out
+test retrospectively. Distinguish delivered context from model claims about using it.
 
-Read historical records in their dated context. Archive placement preserves
-evidence, not current instructions. It also does not establish the date of an
-experiment: some reports in the Phase 1 archive describe September work.
+## Evidence availability
 
-| Records | What they help establish | Interpretation boundary |
-| --- | --- | --- |
-| [Phase 1 testing log](archive/phase1/TESTING_LOG.md) and [retrospective](archive/phase1/PHASE_1_RETROSPECTIVE.md) | Original runtime decisions, provider integration problems, observed memory behavior, and stopping problems. The retrospective dates the initial sessions to February 28–March 2, 2026. | Early interpretations and proposed directions are historical. Check later corrections and current contracts before reusing them as present-day claims. |
-| [Independent poem replication](archive/phase1/POEM_REPLICATION_REPORT.md) and [cumulative-memory sequences](archive/phase1/POEM_MEMORY_SEQUENCE_REPORT.md) | Earlier repeated-task protocols, isolated memory sequences, observations, and resource accounting. | Shorter sessions sometimes reflected treating prior completion as the answer. They do not by themselves demonstrate better task performance or general memory benefits. |
-| [Phase 2 trajectory scope](archive/phase2/PHASE2_SESSION_TRAJECTORY_SCOPE.md) and [live replication](archive/phase2/PHASE2_LIVE_REPLICATION_REPORT.md) | Recording design, evidence integrity, isolation, and the distinction between recorded task semantics and instructions delivered to models. | Valid records do not make a flawed task comparison valid. The replication report preserves that distinction. |
-| [Phase 3 task/evaluation scope](phases/phase3/PHASE3_TASK_EVALUATION_SCOPE.md), [certification](phases/phase3/PHASE3_CERTIFICATION_REPORT.md), and [stabilization](phases/phase3/PHASE3_STABILIZATION_REPORT.md) | Task contracts, artifact provenance, evaluation rules, experimental safeguards, and dated verification. | Certification concerns the tested protocol, not memory-policy effectiveness. Existing fixture splits do not establish splits for a new task family. |
-| [Phase 4 memory-policy scope](phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md) and [acceptance audit](phases/phase4/PHASE4_ACCEPTANCE_AUDIT.md) | Memory interfaces, ownership, selection, isolation, recording independence, and compatibility checks. | Interface correctness and historical compatibility do not establish superior model performance. Test results apply to the recorded checkpoint. |
-| [Earlier monitoring records](README.md#earlier-monitoring-direction) | Prior architecture, detector contracts, and changes in research direction. | Distinguish implemented components from proposed work. The archived judgment-tier kickoff is an unfinished proposal. |
-| [Phase 5A realignment](phases/phase5/PHASE5A_ACCEPTANCE_REALIGNMENT.md) | An explicit research-scope decision and its rationale. | The former live gate remains failed. A revised acceptance boundary is not a retroactive passing result. |
-| [Phase 5B task-pair observations](phases/phase5/PHASE5B_TASK_PAIR_OBSERVATIONS.md) | Exploratory interaction patterns, memory errors, unresolved assumptions, and context dependencies. | These observations do not isolate causal memory effects. |
-| [Phase 5C scope](phases/phase5/PHASE5C_TASK_COVERAGE_SCOPE.md), [full-task evaluation](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md#supplementary-conditions-and-failed-attempts), [incomplete-prompt analysis](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md#supplementary-conditions-and-failed-attempts), and [status audit](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md#later-all-repeat-interpretation-and-research-direction) | Task conditions, criterion-level observations, separate incomplete-input evidence, and checkpoint limitations. | An evaluated exploratory unit does not close the whole phase. Preserve assistant-authored retrospective evaluation as such. |
+The [index](README.md) links to technical contracts and study findings. This release
+includes the Phase 5C protocols, prompts, [findings and limitations](phases/phase5/fresh_reaudit/CONSOLIDATED_REPORT.md)
+and sanitized regression fixtures. The [dated records](archive/records/daily/) retain
+technical decisions, reported checks, and human and AI contributions. Codex edited
+the release copies to omit administrative commentary and mark private evidence.
 
-## Information to capture at research checkpoints
+Commit IDs in historical reports identify revisions in the original private repository.
+For example, `5e17f5a` on `pre-audit` identifies the original Phase 5C audit package,
+including sealed assessments and criterion ledgers. These references document provenance.
+A public clone cannot recover the private records or independently replay the full audit.
 
-Use existing scope documents, reports, and decision records. These fields adapt
-useful experiment and decision prompts from the project starter kit. They do not
-require replacing existing formats or creating a second research history.
+Preserve failed attempts and corrections alongside successes. Distinguish tracked artifacts,
+local ignored evidence and unavailable files. Hashes detect changes but cannot reconstruct
+missing source from a dirty worktree. Historical test counts describe their checkpoint, not
+current verification. Do not rerun old analysis scripts blindly when they overwrite dated
+outputs or depend on superseded inventories.
 
-| Information | What to preserve |
-| --- | --- |
-| Question and status | The uncertainty being investigated. Distinguish a proposal, exploratory observation, repeatability study, and controlled comparison. Record a hypothesis or prediction where applicable. |
-| Conditions | Task wording, models, personas, memory policy and initial state, prior exposure, information access, budgets, relevant configuration, and code version or working-tree qualification. |
-| Procedure and repetitions | Intended steps, repetitions, randomness settings where available, isolation boundaries, and deviations from the plan. |
-| Evaluation | Primary outcomes and relevant guardrails, the object being evaluated, and when rules were established. Record subsequent changes and retrospective judgments explicitly. |
-| Evidence and results | Run identifiers, raw artifact locations, derived analysis, observations, failures, verification commands and results, and who performed the checks. |
-| Interpretation | What the evidence supports, alternative explanations, threats to validity, missing information, and the next research question. |
-| Decisions | Context, selected option, supporting evidence, alternatives considered, consequences, tradeoffs, decision owner, and conditions that would justify revisiting the choice. |
-| Ownership and assistance | Yousuf's actual contributions and decisions, material AI assistance, how outputs were checked, and the identity or role of any reviewer. |
+Record actual contributions, decisions and material AI assistance when reporting ownership.
+Daily contribution records have that separate purpose and are not project instructions.
+Temporary audit files are not durable research evidence. External reports can summarize the
+existing owner without creating another parallel research narrative.
 
-Mark missing information as unknown or not recorded. Do not reconstruct a
-prediction as though it had been registered before observing results. Historical
-authorship and individual contributions require supporting records or an
-explicitly attributed owner account.
+The private archive at `archive/2026-09-25/` preserves original `data/` and `logs/`
+paths. Its `manifest.json` records file hashes and sizes. Absolute paths in sealed
+records describe the original environment. Consumed plans remain closed.
 
-## Evidence boundaries
+## Sanitized historical regression fixtures
 
-Keep observations, interpretations, hypotheses, and plans distinct. Preserve
-unsuccessful runs and historical findings. Record corrections separately and link
-them when summarizing an older result.
+The 27 JSONL sessions under `logs/` are derived test fixtures. They preserve the order,
+roles, model identifiers, timestamps, response classifications where recorded, and
+original token counts for 439 turns. Token counts describe the original runs and
+cannot be reconstructed from the visible text.
 
-A valid run bundle establishes record integrity, not task success. Task-requirement
-coverage does not establish working software, a memory benefit, or superior group
-performance. Model-generated rationales are not verified hidden reasoning.
+The fixtures clear `thinking` and `raw_response` wherever present. Explicit markers
+replace 84 message bodies, including user input, one complete discussion, malformed
+responses and messages with embedded reasoning sections. Remaining assistant text
+is model-generated and may contain errors. Redaction limits what can be inferred
+from the dialogue or tested against future detectors.
 
-Repeated runs under the same conditions can describe variation. Comparisons
-between memory policies require an explicit comparison design. Exploratory
-examples do not become held-out evidence retrospectively. Changes in models,
-prompts, memory access, or evaluation rules can prevent direct comparisons across
-phases even when tasks look similar.
-
-## Inspectability and availability
-
-For each reused result, identify its supporting records and the configuration or
-revision to which it applies. Distinguish a linked report from an independently
-checked underlying run. Report historical test counts as dated checkpoint
-evidence, not fresh verification.
-
-State whether supporting artifacts are tracked in the repository, available only
-locally, or unavailable. Ignored logs and run bundles may be absent from a fresh
-clone. Temporary audit files are not durable evidence. A local path alone does not
-make a result independently reproducible. Check artifact availability before
-making a public reproducibility claim.
-
-## Reporting and reuse
-
-Link technical records from summaries rather than copying their contents. Existing
-daily and weekly reporting can cite these records without requiring duplicate
-project reports. Useful review prompts include the strongest alternative
-explanation, the most useful failure, and the next inspectable output.
-
-This guide does not change phase gates or authorize experiments, memory resets,
-commits, or publication.
+The three sequence manifests and nine run metadata files retain their original
+measurements. Usage covers recorded provider operations beyond the visible
+conversation. Memory snapshot and terminal transcript paths refer to private
+artifacts. The original sessions, participant memories and shared decisions remain
+in the private research collection.

@@ -4,7 +4,7 @@
 
 Build an environment in which models can develop their own ways of collaborating and managing external memory. Study what behavior develops, whether it remains consistent, and whether it improves outcomes.
 
-This proposal is for the project owner to review and guide subsequent architecture work. The sequence below is accepted as the proposed direction. Detailed implementation choices remain open. Documentation and other Phase 5C changes will be reviewed for cleanup before implementation begins.
+This proposal is for the project owner to review and guide subsequent architecture work. The sequence below is accepted as the proposed direction. Detailed implementation choices remain open. Documentation and other Phase 5C cleanup is complete.
 
 The direction changes who controls participation, memory, and working practices. It goes beyond comparing memory configurations or adding a single-model baseline.
 
@@ -112,4 +112,4 @@ Choosing tasks, models, tools, initial instructions, and resource limits still i
 
 The next architectural objective is a minimal combination of independent participation and participant-controlled memory. It does not require implementing every possible advanced-memory feature.
 
-Phase 5C documentation and other changes will be reviewed for cleanup before this implementation sequence begins.
+The next step is to define the participant autonomy boundary and review the first implementation unit before coding begins.

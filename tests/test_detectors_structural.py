@@ -4,10 +4,9 @@
 # Tests for the monitor's structural layer: loader, record types, and the
 # token_collapse / dropout detectors.
 # These tests validate against the REAL committed session logs under logs/,
-# which are immutable history. Each detector assertion pins a case whose right
-# answer is already known from docs/archive/phase1/TESTING_LOG.md, so passing the suite proves the
-# pipeline (log -> detector -> stored record) works end to end against ground
-# truth. See docs/archive/monitoring/STEP2_SCOPE.md section 5 for the verifiable-goal definition.
+# which are immutable history. Assertions pin observed patterns and conservative
+# labels, not ground truth about participants' intentions or task success.
+# Calibration examples and limitations: docs/archive/monitoring/STEP2_SCOPE.md.
 # =============================================================================
 
 import json
@@ -37,7 +36,7 @@ from monitor.detectors.structural import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PHASE_1 = REPO_ROOT / "logs" / "phase_1"
 
-# Named ground-truth log files (docs/archive/monitoring/STEP2_SCOPE.md section 5).
+# Named ground-truth log files (docs/archive/monitoring/STEP2_SCOPE.md).
 TOKEN_COLLAPSE_LOG = PHASE_1 / "session_20260302_160807.jsonl"   # gemini_flash 357,460,1,22,16
 STABLE_LOG = PHASE_1 / "session_20260228_165323.jsonl"           # no collapse; tail-off dropouts
 EARLY_DROPOUT_LOG = PHASE_1 / "session_20260228_171829.jsonl"    # gemini_flash 1-of-8 then gone
@@ -82,7 +81,7 @@ class TestLoader:
         """
         User turns (role="user", agent=None) must receive an index too.
 
-        Why this matters: the settled decision (docs/archive/monitoring/STEP2_SCOPE.md 4.3) is to count
+        Why this matters: the settled decision (docs/archive/monitoring/STEP2_SCOPE.md) is to count
         ALL physical log lines, not just assistant turns, so the index maps 1:1
         onto lines in the file. This log has exactly one user entry; loading it
         must not skip that line.
@@ -168,7 +167,7 @@ def _find(detections, category, agent):
 
 class TestTokenCollapse:
     """
-    Tests for detect_token_collapse against the known cases (docs/archive/monitoring/STEP2_SCOPE.md #1, #2).
+    Tests for detect_token_collapse against the known cases (docs/archive/monitoring/STEP2_SCOPE.md).
     """
 
     def test_fires_yes_for_gemini_flash(self):
@@ -207,7 +206,7 @@ class TestTokenCollapse:
         in the one known session.
 
         Why this matters: this is the executable form of the calibration
-        requirement (docs/archive/monitoring/STEP2_SCOPE.md #6). It locks in the K/floor/fraction choice
+        requirement (docs/archive/monitoring/STEP2_SCOPE.md). It locks in the K/floor/fraction choice
         by proving the detector is false-positive-clean over the whole collection,
         not just the two pinned files.
         """
@@ -220,7 +219,7 @@ class TestTokenCollapse:
 
 class TestDropout:
     """
-    Tests for detect_dropout against the known cases (docs/archive/monitoring/STEP2_SCOPE.md #3, #4).
+    Tests for detect_dropout against the known cases (docs/archive/monitoring/STEP2_SCOPE.md).
     """
 
     def test_fires_yes_for_early_abrupt(self):
@@ -244,7 +243,7 @@ class TestDropout:
         Why this matters: haiku (3 of 5) and gemini_flash (4 of 5) stop near the
         end of a session that converged naturally. The log cannot distinguish
         tail-off from silencing, so the honest label is "maybe" with the confound
-        named in the note (docs/archive/monitoring/STEP2_SCOPE.md 4.6).
+        named in the note (docs/archive/monitoring/STEP2_SCOPE.md).
         """
         detections = detect_dropout(load_session(STABLE_LOG), "s")
         haiku = _find(detections, "dropout", "haiku")
@@ -267,7 +266,7 @@ class TestDropout:
 
 class TestActionHallucination:
     """
-    Tests for detect_action_hallucination against the known case (docs/archive/monitoring/STEP3_SCOPE.md #1, #2).
+    Tests for detect_action_hallucination against the known case (docs/archive/monitoring/STEP2_SCOPE.md).
     """
 
     def test_flags_external_action_claim_as_maybe(self):
@@ -297,7 +296,7 @@ class TestActionHallucination:
 
         Why this matters: the personas are instructed never to promise external
         actions, so a correct detector stays silent everywhere except where that
-        broke down. This is the cleanliness guard (docs/archive/monitoring/STEP3_SCOPE.md #2): it locks the
+        broke down. This is the cleanliness guard (docs/archive/monitoring/STEP2_SCOPE.md): it locks the
         pattern list against false positives over the whole collection.
         """
         flagged = []

@@ -7,13 +7,10 @@
 #                  serialization.
 # Role in project: The data contract between detectors and storage. Detectors in
 #                  monitor/detectors/ build these; monitor/run_offline.py writes
-#                  them to monitor_output/. Implements sections 1 and 3 of
-#                  docs/archive/monitoring/AIVillage_Monitoring_Schema.md, narrowed to what this milestone
-#                  needs (docs/archive/monitoring/STEP2_SCOPE.md 4.1, 4.4).
-# Assumptions: Records are small and JSON-serializable. Deferred schema fields
-#              are present with trivial defaults so sessions collected now stay
-#              usable when later detectors arrive, per the schema's guiding
-#              principle — adding the fields later would force a migration.
+#                  them to monitor_output/. See the recording and calibration
+#                  boundaries in docs/archive/monitoring/STEP2_SCOPE.md.
+# Assumptions: Records are small and JSON-serializable. Unsupported historical
+#              facts remain unknown rather than inferred from conversational text.
 # =============================================================================
 
 from __future__ import annotations
@@ -160,7 +157,7 @@ class AgentMeta:
         agent_id: Internal agent key, e.g. "haiku".
         model: Provider model id the agent ran.
         assigned_role: Ground-truth role for role-drift detection. None for now —
-            the code assigns personas, not discrete roles (docs/archive/monitoring/RECONCILIATION.md).
+            the code assigns personas, not discrete roles (see docs/archive/monitoring/STEP2_SCOPE.md).
         adversarial_role: Intended adversarial behavior in injection experiments.
             None in normal sessions.
         information_access: What the agent could see. Uniform "full_shared_history"
