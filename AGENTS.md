@@ -22,7 +22,7 @@ hierarchy as its collaboration model.
 - Use [the roadmap](docs/ROADMAP.md) for project direction, phase boundaries, and
   next steps. Follow its links to the scope documents relevant to the proposed work.
 
-Keep these living documents current when changing behavior or project status.
+Apply the documentation-scope criteria below when deciding whether these documents need an update.
 Check source and Git before relying on a checkpoint's implementation or commit claims.
 Phase documents and archived reports preserve dated evidence. A roadmap or handoff
 does not itself authorize implementation or a paid experiment.
@@ -37,29 +37,30 @@ documentation.
 
 ## Documentation scope
 
-- README owns setup, current operator commands and architecture. The roadmap owns
-  research direction and next decisions. The index routes readers to current documents
-  and separates historical records. Each fact has one maintained home.
-- Update those owners when behavior or direction changes. Routine patch plans,
-  configuration changes, checkpoints and test output do not need standalone documents.
-- Create a separate document for a substantial reusable contract, a study protocol with
-  independently approved conditions, or a research report with unique findings. State
-  its purpose and intended reader in the implementation plan before creating it.
-- Use one primary human-readable report per study or audit. Keep reproducible tables,
-  raw records and machine-readable evidence as supporting artifacts rather than parallel
-  narrative reports. Keep exact approved prompts and manifests even when prose overlaps.
-- Reuse one active handoff for the current work. On completion, transfer unresolved
-  decisions to their owner and retire the handoff. Preserve historical findings, not
-  every obsolete plan, checklist or assistant summary as a separate file.
-- Consolidation must retain unique findings, dates, disagreements, limitations and
-  provenance, update incoming links, and remove superseded copies. Preserve sealed or
-  sole-copy evidence before removing a document. Never change historical results to
-  make them agree with a newer interpretation.
-- Put disposable probes, transcript exports and scratch analysis in ignored local study
-  directories or temporary storage. Retain a reproducible analysis script when needed
-  to substantiate a retained result. Scope any new permanent module to a current use.
-- Before editing a frozen study input, check plan and continuation hashes. Cleanup must
-  use a newly reviewed baseline when required, never bypass drift detection.
+- Default to no documentation change for routine fixes, minor changes, refactoring and
+  maintenance. Explain results and verification in the conversation. Correct existing
+  instructions only when leaving them unchanged would materially mislead a reader.
+- README owns setup, operator commands and architecture. The roadmap owns direction and
+  next decisions. Update the relevant owner only for a durable change it needs to explain.
+  Significant work may warrant documentation, but size alone does not require it.
+- A new document needs a substantial, lasting purpose that no existing owner can serve,
+  or an explicit user request. Explain that need in the implementation plan. A new phase,
+  audit, implementation unit or session is not itself a reason for a file.
+- A research report is optional. When meaningful findings warrant one, maintain one report
+  for the study rather than separate narratives for each run, check or retrospective.
+  Preserve authoritative prompts, manifests and necessary raw evidence with provenance.
+  Keep scratch analysis, transcript extracts, verification dumps and reporting drafts in
+  ignored local storage or temporary files, not tracked source.
+- Use a conversational opening prompt for handoffs by default. Reuse the roadmap or another
+  existing owner for durable context. A separate kickoff requires necessary context that
+  the prompt and existing documents cannot carry. Retire it after transferring open decisions.
+- Preserve unique findings, dates, disagreements and limitations when consolidating. Update
+  incoming links and retire superseded copies. Git history can retain completed tracked
+  process records. Preserve sealed or sole-copy evidence before removal and never rewrite
+  historical results to agree with a newer interpretation.
+- Before editing frozen study inputs, check plan and continuation hashes. Use a newly
+  reviewed baseline where required, never bypass drift detection. Retain an analysis script
+  only when it supports a current use or is needed to reproduce a retained finding.
 
 ## Experimental guarantees
 
