@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib.parse import unquote, urlparse
 
 from experiment.recorder import (
@@ -38,6 +38,10 @@ from experiment.schema import (
     ShutdownStageStatus,
     TerminationReason,
 )
+
+
+if TYPE_CHECKING:
+    from experiment.autonomy_inspection import AutonomyInspection
 
 
 class InspectionStatus(str, Enum):
@@ -1053,11 +1057,12 @@ def _load_grader_results(
     return tuple(results)
 
 
-def inspect_run_bundle(path: str | Path) -> RunInspection:
+def inspect_run_bundle(path: str | Path, *, memory_store=None) -> RunInspection | AutonomyInspection:
     """Inspect one run bundle and return a non-mutating integrity report.
 
     Args:
         path: Bundle directory or path to its manifest or event stream.
+        memory_store: Optional operator-owned SQLite store for schema-2 receipt checks.
 
     Returns:
         A bounded report classified as valid, incomplete, or invalid.
@@ -1068,6 +1073,14 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
         evaluation, or downstream data curation.
     """
     bundle = _bundle_directory(path)
+    # Version 2 has independent requests and memory operations, not round turns.
+    try:
+        header = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        header = {}
+    if isinstance(header, dict) and header.get("schema_version") in ("2.0.0", "2.1.0", "2.2.0", "2.3.0"):
+        from experiment.autonomy_inspection import inspect_autonomy_bundle
+        return inspect_autonomy_bundle(bundle, memory_store=memory_store)
     issues: list[InspectionIssue] = []
     manifest: RunManifest | None = None
     outcome: OutcomeRecord | None = None
@@ -1289,8 +1302,10 @@ def inspect_run_bundle(path: str | Path) -> RunInspection:
     )
 
 
-def _format_report(report: RunInspection) -> str:
+def _format_report(report: RunInspection | AutonomyInspection) -> str:
     """Render a bounded human-readable report without recorded model content."""
+    if hasattr(report, "format_report"):
+        return report.format_report()
     lines = [
         f"Bundle: {report.bundle_path}",
         f"Status: {report.status.value}",

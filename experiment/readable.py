@@ -312,6 +312,8 @@ def export_readable_transcript(bundle_path: str | Path, output_dir: str | Path) 
     if any((bundle / name).read_bytes() != raw for name, raw in sources.items()):
         raise ValueError('Bundle changed during inspection; retry after recording stops.')
     manifest = json.loads(sources['manifest.json'])
+    if manifest.get('schema_version') in ('2.0.0', '2.1.0', '2.2.0', '2.3.0'):
+        raise ValueError('Autonomy schema 2 is not supported by the round transcript exporter.')
     events = [json.loads(line) for line in sources['events.jsonl'].decode('utf-8').splitlines() if line.strip()]
     document = _render(manifest, events, inspection.to_dict(), str(bundle))
     destination.mkdir(parents=True, exist_ok=True)
