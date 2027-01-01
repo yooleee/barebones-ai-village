@@ -20,8 +20,151 @@ single model or that the current memory policy improves results.
 
 The accepted next direction is independent participation and participant-operated memory:
 models choosing when to communicate or wait, what to retain or retrieve, and how to revise
-their own working principles. Those capabilities are proposed, not implemented. The
+their own working principles. A recorded offline core now implements these capabilities.
+A single-request provider path and a concurrent session runner are implemented and verified
+offline using the existing OpenAI adapter. Participants can have separate model settings
+and resource limits. Live qualification and additional provider
+adapters remain pending. The
 [roadmap](docs/ROADMAP.md) explains the next architectural questions and boundaries.
+
+## Autonomous session core
+
+`village/autonomous_session.py` connects independent participation to participant-owned
+SQLite memory and durable schema-2 recording. It supports scripted offline checks and
+an optional provider execution contract. `main.py` continues to run the existing provider-backed round loop.
+
+One serialized coordinator can hold multiple outstanding requests. Participants choose
+private work, directed or broadcast messages, waits, completion, and memory operations.
+A dispatch carries the exact task, permitted session events, historical private tool
+results, and the current snapshot of that participant's editable working principles.
+Experience memory is retrieved only through explicit list/read actions. No summary or
+initial principles document is required.
+
+The caller supplies an explicitly created or opened `MemoryStore`, a roster, a task,
+and request limits. `AutonomousSession(root, store, participants, task, max_requests=...)`
+creates a new evidence bundle. `dispatch()` returns immutable context. `complete(request,
+action)` applies one typed action and returns a host-side result. Participant exposure of
+that result occurs in a later recorded dispatch. `advance(now)` handles explicit timers,
+`stop()` prevents further effects, and `finalize()` requires terminated, drained work.
+`close()` preserves unfinished evidence. The caller retains ownership of the store and
+must coordinate it exclusively while a session runs.
+
+Context and action limits count canonical UTF-8 bytes. Oversized required context makes
+a participant unavailable without dispatch. Oversized tool results produce explicit
+resource feedback, with the full retrieval retained only in operator evidence. These
+limits are not provider token limits or billing guarantees. Storage or recording failure
+stops further effects. There is no automatic recovery or replay after interruption.
+
+Use `python scripts/inspect_run_bundle.py <bundle> --json` for either evidence generation.
+The Python inspector optionally accepts `memory_store=store` to compare SQLite receipts
+without repeating writes. Schema-2 bundles are not supported by the round transcript
+exporter, monitor, or evaluator. Raw bundles include private context and audit provenance,
+so they belong to the operator and must not be exposed as participant tools.
+
+`village/autonomous_execution.py` adds a callable `ProviderExecution.step()` for one ready
+participant. Supply explicit `ExecutionSettings` when creating the session and bind an
+`OpenAIActionAdapter` to a caller-owned OpenAI client. The new path uses Chat Completions
+with strict action tools, one function call per response, no streaming, no SDK retries,
+and an explicit network timeout. The adapter does not use legacy personas, completion
+votes, or automatic memory maintenance. Each request starts from the full recorded
+observation. Unaddressed response prose is recorded but not broadcast.
+
+Single-step provider sessions allow one outstanding request. Admission checks session and participant
+attempt limits, the entire prepared request's canonical byte size, and a completion-token
+allowance reserved before submission. Known completion usage releases unused reservation.
+Missing usage retains it and stops further execution. Provider errors and responses arriving
+after a local stop cannot cause memory effects. Network timeouts do not establish remote
+cancellation or bound total session elapsed time. Input bytes are not billable tokens,
+and this unit supplies no hard dollar cap.
+
+Schema 2.1 records the prepared SDK body, attempted submission, decoded HTTP response,
+reported usage, selected action, and non-action outcomes. Settings explicitly declare
+`simulated` or `live` transport. This is an operator declaration, not a network sandbox.
+Offline checks use the real SDK with a simulated HTTP transport and dummy credentials.
+No live provider compatibility or model behavior is established by those checks.
+
+`village/autonomous_runner.py` runs a fresh session with explicit
+`RunnerSettings(max_concurrent=..., max_duration_seconds=...)` supplied through the
+session's `runner=` argument alongside `execution=`. Bind `AutonomousRunner(session,
+adapter)` and call `run()` on the thread that owns the memory store. It returns termination,
+usage, and the finalized bundle path. The caller still owns and closes the store and client.
+
+The runner sends requests through bounded network threads. The calling thread owns all
+state, memory writes and recording. Ready participants use least-recently-dispatched
+ordering, and responses are applied in queue arrival order without a round barrier.
+Participant deadlines use monotonic seconds since runner start. Waiting blocks until a
+response, deadline, duration limit or stop request. Completion reservations belong to
+individual attempts. Temporary reservation pressure defers dispatch without consuming a
+request, while permanent exhaustion makes the affected participant unavailable.
+
+Call `runner.request_stop()` from another thread, or press Ctrl+C when running on the main
+thread. Stop and duration expiry prevent further submissions and participant effects at
+coordinator boundaries. Stop and deadline checks run again after response recording,
+before a new action begins. An action already admitted runs to completion on the coordinator.
+Already-submitted calls drain for usage recording before finalization.
+The duration limits active scheduling, not drain time or process exit. The synchronous SDK
+cannot guarantee remote cancellation or a hard shutdown deadline. A stop during admission
+can cancel a known-unsent attempt, releasing its reservation but retaining its attempt count.
+Storage or recording errors preserve incomplete evidence. A runner/session cannot restart.
+
+Schema 2.2 records the runner contract, interleaved attempts and serialized effects. Inspection
+checks per-attempt attribution, reservations, scheduling and timer transitions while preserving
+schema 2.0/2.1 interpretation. Latency can influence the recorded order of participant actions.
+Replay verifies that order and does not claim live runs are deterministic.
+
+For participant-specific models, pass an `ExecutionPlan` as the session's `execution=`
+argument. `ParticipantExecutionSettings` holds model, optional reasoning effort, network
+timeout, completion cap, input-byte cap, and attempt limit. `SessionExecutionLimits`
+holds simulated/live mode, the total attempt limit and shared completion allowance.
+`RunnerSettings` still controls concurrency and duration. For example, with explicitly
+chosen `model_a` and `model_b` identifiers:
+
+```python
+from village.autonomous_execution import (
+    ExecutionPlan, ParticipantExecutionSettings, SessionExecutionLimits,
+)
+
+plan = ExecutionPlan(
+    limits=SessionExecutionLimits(
+        mode="simulated", max_attempts=12, completion_token_budget=4096,
+    ),
+    participants={
+        "a": ParticipantExecutionSettings(
+            model=model_a, max_completion_tokens=256, timeout_seconds=30,
+            max_attempts=6, max_input_bytes=100000,
+        ),
+        "b": ParticipantExecutionSettings(
+            model=model_b, max_completion_tokens=512, timeout_seconds=45,
+            max_attempts=6, max_input_bytes=100000,
+        ),
+    },
+)
+```
+
+The plan copies and freezes its participant mapping, which must exactly match the session
+roster. Bind one `OpenAIActionAdapter(client, settings)` per participant using
+`plan.participants`, then pass that adapter mapping to `AutonomousRunner(session, adapters)`
+or `ProviderExecution(session, adapters)`. Settings and bindings are checked before execution.
+The caller supplies clients and credentials. Declaring `simulated` does not replace the
+HTTP transport, block network access, or qualify any model's tool compatibility.
+
+Participant IDs own memory and usage independently of model names. Two participants can
+use the same model without sharing personal memory. Changing a model in a later session
+requires a new explicit plan and does not reset its participant's memory. Model assignments
+remain operator metadata, not additional personas or collaborator instructions.
+
+Schema 2.3 records each assignment and participant-level usage alongside session totals.
+Reservations retain each attempt's actual cap, including unknown exposure. A smaller request
+may fit while a larger one is deferred, so unequal limits can affect participation opportunities.
+The shared completion allowance is not equal cost or equal computational opportunity across
+models. Requested model identifiers and raw provider-reported identifiers remain separate
+evidence. No fallback or mid-session model switching is performed. Existing uniform
+`ExecutionSettings` callers and schema 2.0–2.2 records retain their original contracts.
+
+Additional provider adapters, formal artifacts, and model-specific live budget and
+pricing qualification remain separate work. The default CLI does not activate this path.
+These checks establish mechanics, not model behavior or memory benefit. See the [recording contract](docs/archive/phase2/PHASE2_SESSION_TRAJECTORY_SCOPE.md)
+and [memory contract](docs/phases/phase4/PHASE4_MEMORY_POLICY_SCOPE.md).
 
 ## How it works
 

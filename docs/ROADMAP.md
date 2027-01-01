@@ -16,10 +16,10 @@ not completing every previously numbered advanced-memory phase in order.
 
 | Area | Implemented capability | Limit |
 |---|---|---|
-| Runtime | Configured providers, sequential shared conversation, stopping and cost controls | Fixed order and prescribed personas affect behavior |
+| Runtime | Existing provider loop plus independent participation and a concurrent single-provider runner with participant-specific models | Default CLI uses fixed rounds. New provider path has only offline verification |
 | Recording | Versioned manifests, observable events, exact artifacts, inspection and readable companions | Record integrity does not establish task success |
 | Formal tasks | Task semantics, source-bound artifacts, candidate approvals and evaluation | Optional strict workflow, with known live compliance and formal budget limits |
-| Memory | Owned personal/shared state, recorded retrieval/writes, structured and no-persistence policies | Automatic recent-record supply and compulsory maintenance are not participant-operated memory |
+| Memory | Legacy policies plus participant-owned SQLite lifecycle and working principles in the offline coordinator | New provider path reaches memory through recorded participant actions. Live behavior is unverified |
 | Studies | Isolated single-use plans, stage snapshots and review between blocks | Existing runners encode historical study conditions |
 | Monitoring | Offline structural signals | Not a measure of collaboration value or faithful hidden reasoning |
 
@@ -32,6 +32,25 @@ The observations establish neither causal memory benefit nor group superiority.
 The private repository retains completed plans and historical narratives from the
 `pre-audit` checkpoint, commit `5e17f5a`, and earlier Git history. Current documentation
 explains supported behavior and consequential findings rather than replaying each patch.
+
+The offline coordinator now joins independent work, waiting/resumption, directed messages,
+owned SQLite memory, and current participant-authored principles. Version-2 evidence records
+exact observations, action intent, receipts, private result delivery, and shared-change
+notifications. Scripted tests cover permission boundaries and interrupted persistence.
+A serial OpenAI Chat Completions action step now connects provider responses to that
+coordinator. Schema 2.1 captures the complete prepared application request, response,
+reported usage and action attribution. Attempt/byte/completion limits and stop behavior
+are verified with simulated HTTP responses, not live provider calls. A bounded runner
+now overlaps requests through the existing adapter while serializing memory, state and
+recording on one coordinator thread. Schema 2.2 records the concurrency/duration contract
+and independently attributed attempts. Timer resumption, temporary reservation deferral,
+graceful stop/drain and interleaved evidence inspection are verified offline. This establishes
+infrastructure capabilities, not evidence that models use them effectively.
+Participant-specific execution plans now separate model settings and limits from shared
+session allowances. Schema 2.3 records the immutable roster assignments, unequal reservations
+and participant usage. Offline checks cover routing, memory isolation and limit enforcement,
+including two participants using the same model. Additional providers and live qualification
+remain pending.
 
 ## Next sequence
 
@@ -125,8 +144,13 @@ per-participant cap, contrary to earlier plan prose. That guarantee must be reso
 before it is promised for a new formal run. Tool compatibility and complete tool-context
 recording are not established across all provider settings.
 
-Next, review a concrete autonomy boundary and the first implementation unit. Keep the
-accepted proposal as the direction owner rather than create a new kickoff for each
-checkpoint. Use the [documentation index](README.md) for technical references and bounded
+Next, scope additional provider adapters around the verified participant-specific
+configuration and runner. Operator CLI startup remains separate from the programmatic
+interface. Review how each adapter preserves complete input, usage, timeout and action
+contracts. Graceful draining does not supply a hard shutdown deadline or crash resumption.
+Qualify concrete model capabilities and a bounded live pricing/resource contract before
+any live observation. The new path enforces attempt, request-byte and reserved completion
+limits. It does not equate input bytes with tokens or claim a hard monetary ceiling. The existing round runtime remains available. Keep the accepted proposal
+as the direction owner rather than create a new kickoff for each checkpoint. Use the [documentation index](README.md) for technical references and bounded
 research findings. No provider run, memory reset or architecture implementation is
 authorized by this roadmap alone.
